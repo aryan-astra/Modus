@@ -1,8 +1,8 @@
 /* ===========================================================================
   Modus - styles.css
    DOM structure verified 2026-02-22:
-   Each conversation = <a class="modus-bulk-item" href="/c/UUID">
-     <input class="modus-cb" type="checkbox">   ← injected first child
+   Each conversation = <a class="cgpt-bulk-item" href="/c/UUID">
+     <input class="cgpt-cb" type="checkbox">   ← injected first child
      <div>Title text</div>
      <button>Options</button>
    </a>
@@ -11,7 +11,7 @@
 /* ---------------------------------------------------------------------------
    Conversation link — becomes our item container
    --------------------------------------------------------------------------- */
-a.modus-bulk-item {
+a.cgpt-bulk-item {
   position: relative !important;
   overflow: visible !important;   /* Prevent checkbox from being clipped */
   /* Smooth padding reveal for checkbox */
@@ -19,19 +19,19 @@ a.modus-bulk-item {
 }
 
 /* Reveal checkbox space on hover */
-a.modus-bulk-item:hover {
+a.cgpt-bulk-item:hover {
   padding-left: 28px !important;
 }
 
 /* Keep padding if checkbox is checked */
-a.modus-bulk-item:has(.modus-cb:checked) {
+a.cgpt-bulk-item:has(.cgpt-cb:checked) {
   padding-left: 28px !important;
 }
 
 /* ---------------------------------------------------------------------------
    Checkbox — floats at left edge of the <a>, hidden until hover/checked
    --------------------------------------------------------------------------- */
-.modus-cb {
+.cgpt-cb {
   position:   absolute;
   left:       5px;
   top:        50%;
@@ -51,13 +51,13 @@ a.modus-bulk-item:has(.modus-cb:checked) {
 }
 
 /* Reveal on row hover */
-a.modus-bulk-item:hover .modus-cb {
+a.cgpt-bulk-item:hover .cgpt-cb {
   opacity:        1;
   pointer-events: auto;
 }
 
 /* Always visible when checked */
-.modus-cb:checked {
+.cgpt-cb:checked {
   opacity:        1 !important;
   pointer-events: auto !important;
 }
@@ -65,7 +65,7 @@ a.modus-bulk-item:hover .modus-cb {
 /* ---------------------------------------------------------------------------
    Action bar — pinned at the bottom of the nav sidebar
    --------------------------------------------------------------------------- */
-#modus-action-bar {
+#cgpt-action-bar {
   position:    sticky;
   bottom:      0;
   left:        0;
@@ -83,7 +83,7 @@ a.modus-bulk-item:hover .modus-cb {
   box-shadow:  0 -2px 8px rgba(0,0,0,0.3);
 }
 
-#modus-count {
+#cgpt-count {
   flex:          1;
   font-weight:   600;
   white-space:   nowrap;
@@ -95,7 +95,7 @@ a.modus-bulk-item:hover .modus-cb {
 /* ---------------------------------------------------------------------------
    Action buttons
    --------------------------------------------------------------------------- */
-.modus-btn {
+.cgpt-btn {
   border:        none;
   border-radius: 6px;
   padding:       4px 10px;
@@ -106,19 +106,19 @@ a.modus-bulk-item:hover .modus-cb {
   flex-shrink:   0;
 }
 
-.modus-btn-neutral {
+.cgpt-btn-neutral {
   background: rgba(255, 255, 255, 0.1);
   color:      #ececec;
 }
-.modus-btn-neutral:hover {
+.cgpt-btn-neutral:hover {
   background: rgba(255, 255, 255, 0.18);
 }
 
-.modus-btn-danger {
+.cgpt-btn-danger {
   background: #c0392b;
   color:      #fff;
 }
-.modus-btn-danger:hover {
+.cgpt-btn-danger:hover {
   background: #e04a3a;
 }
 

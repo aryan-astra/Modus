@@ -83,8 +83,8 @@ function _msgId(el) {
  */
 function _extractText(el) {
   // Try prose/markdown container first
-  const prose = el.querySelector('.markdown, [class*="prose"], [class*="markdown"]') ||
-                el.querySelector('[data-message-content]');
+  const prose = el.querySelector('.markdown, [class*="prose"], [class*="markdown"], [data-submit-message-animation-target], [data-message-content]') ||
+                el;
   const source = prose || el;
   return (source.innerText || source.textContent || '').trim();
 }
@@ -93,7 +93,7 @@ function _extractText(el) {
  * Process a single message element. Returns a log entry or null.
  */
 function _processMessage(el, chatId) {
-  const role = el.getAttribute('data-message-author-role');
+  const role = el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role');
   if (!role || (role !== 'user' && role !== 'assistant')) return null;
   const text = _extractText(el);
   if (!text) return null;
@@ -144,7 +144,7 @@ export function scanAndLog(chatId) {
   const existingMap = new Map();
   log[chatId].forEach(m => existingMap.set(m.id, m));
 
-  const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"]');
+  const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]');
   const seenIds = new Set();
   let added = 0, updated = 0;
 

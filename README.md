@@ -6,7 +6,7 @@
 
 **A Chrome MV3 extension that makes ChatGPT faster, cleaner, and easier to manage.**
 
-![Version](https://img.shields.io/badge/Version-3.6.0-0a7ea4?style=flat-square)
+![Version](https://img.shields.io/badge/Version-3.8.7-0a7ea4?style=flat-square)
 ![Chrome](https://img.shields.io/badge/Chrome-MV3-3c873a?style=flat-square&logo=googlechrome&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Web-FF6D00?style=flat-square&logo=googlechrome&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
@@ -28,7 +28,7 @@
 | 07 | Chat Vault | Keeps hidden chats behind a PIN-protected vault |
 | 08 | Header Capture | Captures auth headers for API-aware workflows |
 | 09 | Smart Selectors | Centralized selector fallbacks resilient across UI changes |
-| 10 | Real Encryption | AES-GCM-256 encryption via Web Crypto API for locked chats |
+| 10 | Local Encryption | AES-GCM-256 encryption of extension transcript copies for locked chats |
 | 11 | Export | Export conversations as Markdown, Plain Text, JSON, PDF, or Context Package |
 | 12 | Chat Log | Incremental DOM-based message logging with deduplication |
 | 13 | Context Package | Portable conversation context for transferring to other AIs |

@@ -12,34 +12,57 @@
  *   - Text-based matching (for elements without stable attributes)
  */
 const SELECTORS = {
+  sidebarRoot: [
+    'aside[aria-label="Sidebar"]',
+    '[data-desktop-sidebar]',
+    '[role="complementary"]',
+    'nav[aria-label="Sidebar"]',
+  ],
+
   // Sidebar conversation links
   sidebarLink: [
     'a[href^="/c/"]',
+    'a[href^="/uc/"]',
     'nav a[href^="/c/"]',
+    'nav a[href^="/uc/"]',
     'aside a[href^="/c/"]',
+    'aside a[href^="/uc/"]',
     '[role="complementary"] a[href^="/c/"]',
+    '[role="complementary"] a[href^="/uc/"]',
     '[role="navigation"] a[href^="/c/"]',
+    '[role="navigation"] a[href^="/uc/"]',
   ],
 
   // Message blocks in the conversation
   msgBlock: [
     'div[data-message-author-role]',
+    'li[data-message-role]',
     '[data-message-author-role="user"], [data-message-author-role="assistant"]',
+    '[data-message-role="user"], [data-message-role="assistant"]',
     'article[data-testid]',
     'main [data-message-author-role]',
+    'main li[data-message-role]',
     'div[class*="messageGroup"]',
     'div[class*="message-group"]',
   ],
 
   // Model selector button
   modelBtn: [
-    'button[aria-label*="current model"]',
-    'button[aria-label*="model"]',
-    'button[aria-haspopup="menu"][id^="radix"]',
-    'button[class*="__composer-pill"][aria-haspopup="menu"]',
-    'button[class*="model-switcher"]',
+    'main button[aria-label*="current model" i]',
+    'main [data-testid*="model" i]',
+    'main button[class*="__composer-pill"]',
+    'main button[class*="model-switcher" i]',
+    'main button[aria-haspopup="menu"]:not([data-testid])',
+    'main [role="button"][class*="model" i]',
+    'button[aria-label*="current model" i]',
+    'button[aria-label*="model" i]',
     'header button[aria-haspopup="menu"]',
+    'header button[aria-haspopup="dialog"]',
+    'button[aria-haspopup="menu"][id^="radix"]',
+    'button[class*="model-switcher"]',
     'button[aria-expanded][aria-haspopup="menu"]',
+    'header [role="button"]',
+    'header [data-testid*="model" i]',
   ],
 
   // Header / banner area
@@ -78,6 +101,16 @@ const SELECTORS = {
     'a[href="/codex"]',
     'a[href*="/images"]',
     'a[href*="/apps"]',
+    'a[href*="/plugins"]',
+    'button[aria-label="Deep research"]',
+    'button[aria-label*="search" i]',
+    '[data-octane-navigation-item="images"]',
+    '[data-octane-navigation-item="plugins"]',
+    '[data-octane-navigation-item="deep_research"]',
+    '[data-octane-navigation-item="search"]',
+    '[data-octane-navigation-item="projects"]',
+    '[data-octane-navigation-item="codex"]',
+    '[data-octane-navigation-item="new_chat"]',
   ],
 
   // Conversation title (current chat)
@@ -137,8 +170,27 @@ export function nodeMatches(node, key) {
 /**
  * Extract conversation ID from an href.
  */
+export function findSidebarRoot(root = document) {
+  const explicit = queryFirst('sidebarRoot', root);
+  const candidates = [...root.querySelectorAll('a,button')];
+  const newChat = candidates.find(el =>
+    el.matches('[data-testid="create-new-chat-button"]') ||
+    (el.getAttribute('aria-label') || '').trim().toLowerCase() === 'new chat' ||
+    (el.textContent || '').trim().toLowerCase() === 'new chat'
+  ) || candidates.find(el => el.getAttribute('href') === '/');
+  if (!newChat) return explicit;
+  const tools = candidates.filter(el => el !== newChat && nodeMatches(el, 'sidebarTools'));
+  if (!tools.length) return explicit;
+  let current = newChat;
+  while (current && current !== root) {
+    if (tools.some(tool => current.contains(tool))) return current;
+    current = current.parentElement;
+  }
+  return explicit;
+}
+
 export function extractId(href) {
-  const m = href?.match(/\/c\/([^/?#]+)/);
+  const m = href?.match(/\/(?:c|uc)\/([^/?#]+)/);
   return m ? m[1] : null;
 }
 
@@ -146,8 +198,10 @@ export function extractId(href) {
  * Find element by visible text content using TreeWalker (efficient).
  */
 export function findByText(text, root = document) {
-  const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: n => n.textContent.trim() === text ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+  const doc = root.ownerDocument || document;
+  const nodeFilter = doc.defaultView?.NodeFilter || NodeFilter;
+  const tw = doc.createTreeWalker(root, nodeFilter.SHOW_TEXT, {
+    acceptNode: n => n.textContent.trim() === text ? nodeFilter.FILTER_ACCEPT : nodeFilter.FILTER_SKIP,
   });
   const tn = tw.nextNode();
   return tn ? tn.parentElement : null;

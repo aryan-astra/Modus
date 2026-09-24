@@ -17,12 +17,14 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SRC = path.join(ROOT, 'src');
 const OUT = path.join(ROOT, 'content.js');
+const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
 // Dependency order: leaves first. export.js imports selectors; content.js
 // imports everything and comes last.
 const ORDER = [
   'compat/selectors.js',
   'crypto.js',
+  'context-data.js',
   'chatlog.js',
   'export.js',
   'content.js',
@@ -60,7 +62,7 @@ const shim = usedNs.length
   : '\n';
 
 const bundle = `// ===========================================================================
-// ChatGPT Enhanced - content.js  v3.6.0  (BUNDLED - do not edit by hand)
+// ChatGPT Enhanced - content.js  v${manifest.version}  (BUNDLED - do not edit by hand)
 // Classic MV3 content script built from src/ by tools/build-content.js.
 // Sources: ${ORDER.join(', ')}
 // Rebuild: npm run build

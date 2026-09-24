@@ -4,11 +4,11 @@ const fs = require('fs');
 
 (async () => {
   const repoRoot = path.resolve(__dirname, '..');
-  const extensionPath = repoRoot; // root contains manifest.json
+  const extensionPath = repoRoot;
   const userDataDir = path.join(repoRoot, 'playwright-user-data');
-  if (!fs.existsSync(userDataDir)) fs.mkdirSync(userDataDir, { recursive: true });
+  fs.mkdirSync(userDataDir, { recursive: true });
 
-  console.log('Launching persistent Chromium with extension loaded...');
+  console.log('Launching persistent Chromium with the unpacked extension...');
   console.log('Extension path:', extensionPath);
 
   const context = await chromium.launchPersistentContext(userDataDir, {
@@ -21,51 +21,25 @@ const fs = require('fs');
   });
 
   const page = await context.newPage();
-  await page.goto('https://chatgpt.com/auth/login');
+  await page.goto('https://chatgpt.com/', { waitUntil: 'domcontentloaded' });
 
-  console.log('\nBrowser launched. Steps:');
-  console.log('  1) In the opened browser window you should see the extension loaded (it will appear in the toolbar).');
-  console.log('  2) If necessary, open the extensions page in that browser and enable the unpacked extension (it should already be loaded).');
-  console.log('  3) Log in to ChatGPT using your account in the opened browser tab.');
-  console.log('\nWhen you are logged in and ready, press ENTER here to run automated smoke checks.');
-
+  console.log('\nBrowser launched. Log in if you want authenticated coverage, then press ENTER.');
   process.stdin.resume();
   await new Promise((resolve) => process.stdin.once('data', resolve));
 
-  console.log('\nRunning smoke checks... (this will not modify your account)');
-  try {
-    // check for sidebar conversation link
-    try {
-      await page.waitForSelector('a[href^="/c/"]', { timeout: 15000 });
-      console.log('[OK] Sidebar conversation link found');
-    } catch (e) {
-      console.warn('[WARN] Sidebar conversation link not found within timeout');
-    }
-
-    // check for model button
-    try {
-      await page.waitForSelector('button[aria-label*="current model"], button[aria-label*="model"]', { timeout: 15000 });
-      console.log('[OK] Model button detected');
-    } catch (e) {
-      console.warn('[WARN] Model button not found within timeout');
-    }
-
-    // check for extension-injected elements (best-effort)
-    try {
-      await page.waitForSelector('#modus-model-badge, .modus-bulk-item, #modus-action-bar', { timeout: 10000 });
-      console.log('[OK] Detected extension-injected UI (badge/action bar/checkboxes)');
-    } catch (e) {
-      console.warn('[WARN] Extension-injected UI not detected; ensure the extension is enabled in this browser profile');
-    }
-
-    console.log('\nSmoke checks complete. Inspect the opened browser window for behavior.');
-  } catch (err) {
-    console.error('Smoke checks failed with error:', err);
-  }
+  console.log('\nRunning smoke checks...');
+  const checks = await page.evaluate(() => ({
+    url: location.href,
+    modelBadge: !!document.getElementById('cgpt-model-badge'),
+    contextBar: !!document.getElementById('cgpt-ctx-bar'),
+    compactGrid: !!document.getElementById('cgpt-icon-grid'),
+    conversationLinks: document.querySelectorAll('a[href^="/c/"], a[href^="/uc/"]').length,
+    checkboxes: document.querySelectorAll('.cgpt-cb').length,
+    vaultHeader: !!document.getElementById('cgpt-vault-hdr'),
+  }));
+  console.log(JSON.stringify(checks, null, 2));
 
   console.log('\nPress ENTER to close the browser and exit.');
   await new Promise((resolve) => process.stdin.once('data', resolve));
   await context.close();
-  process.exit(0);
 })();
-

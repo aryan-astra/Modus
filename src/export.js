@@ -13,7 +13,7 @@ import { extractId, queryAll } from './compat/selectors.js';
  * because it reads what the user actually sees.
  */
 export function extractFromDOM() {
-  const chatId = location.pathname.match(/\/c\/([a-zA-Z0-9-]+)/)?.[1] || null;
+  const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9-]+)/)?.[1] || null;
   if (!chatId) return null;
 
   const titleEl = document.querySelector('h1') ||
@@ -27,13 +27,12 @@ export function extractFromDOM() {
   const model = (modelEl?.textContent || 'ChatGPT').trim();
 
   const msgs = [];
-  const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"]');
+  const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]');
   msgEls.forEach(el => {
-    const role = el.getAttribute('data-message-author-role');
+    const role = el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role');
     if (role !== 'user' && role !== 'assistant') return;
     // Get the actual message content
-    const prose = el.querySelector('.markdown, [class*="prose"], [class*="markdown"]') ||
-                  el.querySelector('[data-message-content]') ||
+    const prose = el.querySelector('.markdown, [class*="prose"], [class*="markdown"], [data-submit-message-animation-target], [data-message-content]') ||
                   el;
     const text = (prose.innerText || prose.textContent || '').trim();
     if (!text) return;

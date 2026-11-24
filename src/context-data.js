@@ -140,6 +140,26 @@ export function identifyResponse(endpoint, value) {
 
 const resetValue = value => countField(value) ?? (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
 
+function quotaReset(row) {
+  const absolute = row?.reset_at ?? row?.upload_reset_at;
+  if (typeof absolute === 'number' && Number.isFinite(absolute)) {
+    const date = new Date(absolute < 1e12 ? absolute * 1000 : absolute);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+  return resetValue(absolute ?? row?.reset_after);
+}
+
+function quotaNumbers(row) {
+  const total = firstCount(row, ['limit', 'total', 'max_requests']);
+  const used = firstCount(row, ['used', 'used_count', 'consumed']);
+  const percent = row?.used_percent;
+  return {
+    ...(total != null && total > 0 && { total }),
+    ...(used != null && { used }),
+    ...(typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 && { percent }),
+  };
+}
+
 export function projectResponse(endpoint, data) {
   if (!data || typeof data !== 'object') return null;
   switch (endpoint.kind) {
@@ -156,7 +176,7 @@ export function projectResponse(endpoint, data) {
       return {
         limits: (Array.isArray(data.limits_progress) ? data.limits_progress : []).slice(0, 100).flatMap(row => {
           const feature = firstText(row, ['feature_name', 'feature', 'name']);
-          return feature ? [{ feature, remaining: countField(row.remaining), reset: resetValue(row.reset_at ?? row.reset_after) }] : [];
+          return feature ? [{ feature, remaining: countField(row.remaining), reset: quotaReset(row), ...quotaNumbers(row) }] : [];
         }),
         fileSizeMb: countField(data.file_attachment_limits?.max_size_mb),
         blocked: (Array.isArray(data.blocked_features) ? data.blocked_features : []).slice(0, 100)
@@ -173,7 +193,8 @@ export function projectResponse(endpoint, data) {
       return {
         limit: firstCount(upload, ['daily_upload_limit', 'image_upload_limit', 'upload_limit', 'max_uploads_per_day']),
         remaining: firstCount(upload, data.upload_quota ? ['remaining_uploads', 'remaining'] : ['remaining_uploads']),
-        reset: resetValue(upload.upload_reset_at ?? (data.upload_quota ? upload.reset_at ?? upload.reset_after : null)),
+        reset: quotaReset(data.upload_quota ? upload : { upload_reset_at: upload.upload_reset_at }),
+        ...quotaNumbers(upload),
       };
     }
     case 'memory': return { enabled: typeof data.memory_enabled === 'boolean' ? data.memory_enabled : null,

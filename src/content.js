@@ -700,9 +700,9 @@ function setupDateGroups() {
   for (const link of queryAll('sidebarLink', nav)) {
     const date = conversationDates.get(extractId(link.getAttribute('href')));
     const bucket = date ? _bucket(date.time) : null;
-    link.classList.toggle('cgpt-dg-hidden', Boolean(bucket && collapsedDates.has(bucket)));
+    const row = link.parentElement?.querySelector('[aria-label="Chat actions"]') ? link.parentElement : _sidebarRow(link);
+    row.classList.toggle('cgpt-dg-hidden', Boolean(bucket && collapsedDates.has(bucket)));
     if (!bucket) continue;
-    const row = _sidebarRow(link);
     if (!groups.has(bucket)) groups.set(bucket, row);
   }
 

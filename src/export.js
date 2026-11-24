@@ -20,8 +20,8 @@ export function extractFromDOM() {
                   document.querySelector('nav a[aria-current="page"]') ||
                   document.querySelector('main h1');
   const title = (titleEl?.textContent || 'Untitled').trim();
-  const modelElement = document.getElementById('cgpt-model-badge');
-  const model = modelElement?.title === 'Model reported for the assistant reply' ? modelElement.textContent.trim() : null;
+  const modelLabel = document.getElementById('cgpt-activity-button')?.getAttribute('aria-label');
+  const model = modelLabel?.startsWith('Chat activity, response model ') ? modelLabel.slice('Chat activity, response model '.length) : null;
 
   const msgs = [];
   const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]');

@@ -4,7 +4,11 @@ const contextKeys = ['context_window_tokens', 'context_window', 'context_length'
 const firstCount = (object, keys) => keys.map(key => countField(object?.[key])).find(value => value !== null) ?? null;
 const firstText = (object, keys) => keys.map(key => textField(object?.[key])).find(Boolean) ?? null;
 const contextWindow = value => firstCount(value, contextKeys) || null;
-const chatIdentifier = value => typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) ? value : null;
+function chatIdentifier(value) {
+  if (typeof value !== 'string') return null;
+  try { value = decodeURIComponent(value); } catch { return null; }
+  return /^[\w:-]{1,128}$/.test(value) ? value : null;
+}
 
 export const SNIFF_SOURCE = 'cgpt-modus-net';
 
@@ -18,31 +22,37 @@ export function observedEndpoint(input, method, origin) {
   if (url.origin !== origin) return null;
   const path = url.pathname.replace(/^\/backend-(?:api|anon)(?=\/)/, '').replace(/\/$/, '');
   if (!/^\/backend-(?:api|anon)\//.test(url.pathname)) return null;
+  if (/^\/(?:auth|sentinel|sessions?)(?:\/|$)|(?:^|[\/_-])(?:sync[-_]token|resume[-_]token)(?:\/|$)/i.test(path)) return null;
   if (method === 'POST' && /^\/(?:f\/)?conversation$/.test(path)) return { kind: 'turn' };
-  if (method === 'POST' && path === '/conversation/init') return { kind: 'init' };
-  if (method !== 'GET') return null;
-  if (path === '/conversations') return { kind: 'conversations' };
-  if (path === '/models') return { kind: 'models' };
-  if (/^\/accounts\/check(?:\/[^/]+)?$/.test(path)) return { kind: 'account' };
-  if (path === '/images/bootstrap') return { kind: 'images' };
-  if (path === '/memories') return { kind: 'memory' };
-  if (path === '/user_system_messages') return { kind: 'instructions' };
-  const id = chatIdentifier(path.match(/^\/conversation\/([^/]+)$/)?.[1]);
-  return id && !['init', 'prepare'].includes(id) ? { kind: 'conversation', id } : null;
+  if (path === '/conversation/init' && ['GET', 'POST'].includes(method)) return { kind: 'init' };
+  if (method === 'GET') {
+    if (path === '/conversations') return { kind: 'conversations' };
+    if (path === '/models') return { kind: 'models' };
+    if (/^\/accounts\/(?:optimized\/)?check(?:\/[^/]+)?$/.test(path)) return { kind: 'account' };
+    if (path === '/images/bootstrap') return { kind: 'images' };
+    if (path === '/memories') return { kind: 'memory' };
+    if (path === '/user_system_messages') return { kind: 'instructions' };
+    const id = chatIdentifier(path.match(/^\/conversations?\/([^/]+)$/)?.[1]);
+    if (id && !['init', 'prepare'].includes(id)) return { kind: 'conversation', id };
+  }
+  return { kind: 'unclassified' };
+}
+
+function isAssistantMessage(message) {
+  return message?.author?.role === 'assistant'
+    && (!message.recipient || message.recipient === 'all')
+    && !['thoughts', 'reasoning_recap', 'code', 'execution_output'].includes(message.content?.content_type);
 }
 
 function isAssistantReply(message) {
-  return message?.author?.role === 'assistant'
-    && (!message.recipient || message.recipient === 'all')
-    && message.metadata?.is_visually_hidden_from_conversation !== true
-    && !['thoughts', 'reasoning_recap', 'code', 'execution_output'].includes(message.content?.content_type);
+  return isAssistantMessage(message) && message.metadata?.is_visually_hidden_from_conversation !== true;
 }
 
 function responseFacts(message) {
   const metadata = message?.metadata;
   const usage = metadata?.usage ?? message?.usage;
   return {
-    model: firstText(metadata, ['model_slug']) || firstText(message, ['model_slug']),
+    model: firstText(metadata, ['resolved_model_slug', 'model_slug']) || firstText(message, ['model_slug']),
     used: firstCount(usage, ['prompt_tokens', 'input_tokens', 'context_tokens']),
     output: firstCount(usage, ['completion_tokens', 'output_tokens']),
     total: contextWindow(metadata) ?? contextWindow(usage),
@@ -50,22 +60,38 @@ function responseFacts(message) {
 }
 
 function projectConversation(data, id) {
+  if (data.conversation_id && chatIdentifier(data.conversation_id) !== id) return null;
+  if (Array.isArray(data.messages)) {
+    const active = chatIdentifier(data.current_node);
+    const index = active ? data.messages.findIndex(message => chatIdentifier(message?.id) === active) : -1;
+    // Skip history pages that don't contain the active message.
+    if (index === -1) return null;
+    return summarizeConversation(data, data.messages.slice(0, index + 1).reverse(), data.page_info?.has_previous_page === false);
+  }
   if (!data.mapping || typeof data.mapping !== 'object') return null;
-  if (data.conversation_id && data.conversation_id !== id) return null;
+  let key = chatIdentifier(data.current_node);
+  if (!key) return null;
+  const nodes = [];
   const seen = new Set();
+  while (key && Object.hasOwn(data.mapping, key) && !seen.has(key)) {
+    const node = data.mapping[key];
+    if (!node || typeof node !== 'object') break;
+    seen.add(key);
+    if (node.message) nodes.push({ ...node.message, id: node.message.id ?? key });
+    key = node.parent;
+  }
+  return seen.size ? summarizeConversation(data, nodes, !key) : null;
+}
+
+function summarizeConversation(data, messages, complete) {
   const attachments = new Set();
   let count = 0;
   let reportsAttachments = false;
   let reply = null;
-  let complete = false;
-  let key = data.current_node;
-  if (!chatIdentifier(key)) return null;
-  while (key && Object.hasOwn(data.mapping, key) && !seen.has(key)) {
-    seen.add(key);
-    const node = data.mapping[key];
-    if (!node || typeof node !== 'object') break;
-    const message = node.message;
-    if (!reply && isAssistantReply(message)) reply = { ...responseFacts(message), replyId: chatIdentifier(message.id) || key };
+  for (const message of messages) {
+    if (!reply && isAssistantReply(message)) {
+      reply = { ...responseFacts(message), replyId: chatIdentifier(message.id), replyAt: messageTime(message.create_time) };
+    }
     if (Array.isArray(message?.metadata?.attachments)) {
       reportsAttachments = true;
       for (const file of message.metadata.attachments) {
@@ -75,16 +101,41 @@ function projectConversation(data, id) {
         count++;
       }
     }
-    key = node.parent;
-    complete = !key;
   }
-  if (!seen.size) return null;
   return {
     ...reply,
     requested: firstText(data, ['default_model_slug', 'model_slug']),
     total: reply?.total ?? contextWindow(data),
     files: complete && reportsAttachments ? count : null,
   };
+}
+
+function messageTime(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value < 1e12 ? value * 1000 : value;
+  if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return Date.parse(value);
+  return null;
+}
+
+// Recognize stable, explicit shapes when a route changes. Only extract the
+// same metadata fields used for known endpoints.
+export function identifyResponse(endpoint, value) {
+  if (!value || typeof value !== 'object') return null;
+  const data = value.data && typeof value.data === 'object' ? value.data : value;
+  const id = chatIdentifier(data.conversation_id);
+  if (id && data.current_node && (Array.isArray(data.messages) || data.mapping)) {
+    if (endpoint.id && endpoint.id !== id) return null;
+    return { endpoint: { kind: 'conversation', id }, data };
+  }
+  if (endpoint.kind !== 'unclassified') return { endpoint, data: value };
+  if (typeof data.default_model_slug === 'string' && Array.isArray(data.models) &&
+      data.models.some(model => typeof model?.slug === 'string')) return { endpoint: { kind: 'models' }, data };
+  if (Array.isArray(data.limits_progress) && (Array.isArray(data.blocked_features) || data.file_attachment_limits)) {
+    return { endpoint: { kind: 'init' }, data };
+  }
+  if (data.accounts?.default?.account || (Array.isArray(data.account_ordering) && data.accounts)) {
+    return { endpoint: { kind: 'account' }, data };
+  }
+  return null;
 }
 
 const resetValue = value => countField(value) ?? (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null);
@@ -107,13 +158,15 @@ export function projectResponse(endpoint, data) {
           const feature = firstText(row, ['feature_name', 'feature', 'name']);
           return feature ? [{ feature, remaining: countField(row.remaining), reset: resetValue(row.reset_at ?? row.reset_after) }] : [];
         }),
+        fileSizeMb: countField(data.file_attachment_limits?.max_size_mb),
         blocked: (Array.isArray(data.blocked_features) ? data.blocked_features : []).slice(0, 100)
           .map(row => textField(row) || firstText(row, ['feature_name', 'feature', 'name'])).filter(Boolean),
       };
     case 'account': {
       const key = data.account_ordering?.[0];
       const account = data.accounts?.default?.account ?? (typeof key === 'string' && Object.hasOwn(data.accounts ?? {}, key) ? data.accounts[key]?.account : null);
-      return { plan: firstText(account, ['plan_display_name', 'plan_type']) };
+      const plan = firstText(account, ['plan_display_name', 'plan_type']);
+      return plan ? { plan } : null;
     }
     case 'images': {
       const upload = data.upload_quota ?? data;
@@ -141,46 +194,77 @@ export function projectResponse(endpoint, data) {
 
 export function createTurnReader() {
   let id = null;
-  let replyId = null;
-  let facts = null;
-  let assistantActive = false;
+  let active = null;
+  let reply = null;
+  let requested = null;
+  let limits = null;
+  let finished = false;
   let previous = '';
 
+  function mergeFacts(facts) {
+    for (const [key, field] of Object.entries(facts)) {
+      if (field != null) active.facts[key] = field;
+    }
+  }
+
+  function publishActive() {
+    if (active && !active.hidden) reply = active.facts;
+  }
+
   function read(value) {
-    if (!value || typeof value !== 'object') return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     id = chatIdentifier(value.conversation_id) || id;
     const message = value.message;
-    if (message) assistantActive = isAssistantReply(message);
-    if (message && assistantActive) {
-      const nextId = chatIdentifier(message.id);
-      if (!facts || nextId !== replyId) facts = { replyId: nextId, model: null, used: null, output: null, total: null };
-      replyId = nextId;
-      for (const [key, field] of Object.entries(responseFacts(message))) {
-        if (field != null) facts[key] = field;
-      }
-    }
-    // A delta only belongs to the assistant record most recently opened by
-    // the stream. Ignore content deltas and patches to other message types.
-    if (value.p === '/message/metadata' && assistantActive && facts && ['add', 'replace', 'append'].includes(value.o)) {
-      for (const [key, field] of Object.entries(responseFacts({ metadata: value.v }))) {
-        if (field != null) facts[key] = field;
-      }
-    } else if (assistantActive && facts && ['add', 'replace'].includes(value.o)) {
-      const field = value.p?.match(/^\/message\/metadata\/(model_slug|usage(?:\/(?:prompt_tokens|input_tokens|context_tokens|completion_tokens|output_tokens))?|context_window_tokens)$/)?.[1];
-      if (field === 'model_slug') facts.model = textField(value.v);
-      if (field === 'usage') Object.assign(facts, { used: firstCount(value.v, ['prompt_tokens', 'input_tokens', 'context_tokens']), output: firstCount(value.v, ['completion_tokens', 'output_tokens']) });
-      if (/^usage\/(?:prompt|input|context)_tokens$/.test(field)) facts.used = countField(value.v);
-      if (/^usage\/(?:completion|output)_tokens$/.test(field)) facts.output = countField(value.v);
-      if (field === 'context_window_tokens') facts.total = countField(value.v) || null;
+    if (message) {
+      const replyId = chatIdentifier(message.id);
+      if (isAssistantMessage(message) && replyId) {
+        const facts = active?.facts.replyId === replyId ? active.facts : { replyId, ...responseFacts(null) };
+        active = { facts, hidden: !isAssistantReply(message) };
+        mergeFacts({ ...responseFacts(message), replyAt: messageTime(message.create_time) });
+      } else active = null;
     }
 
+    if (active && typeof value.p === 'string') {
+      const field = value.p.match(/^\/message\/metadata(?:\/(.+))?$/);
+      if (field) {
+        const key = field[1];
+        const update = ['add', 'replace', 'append'].includes(value.o);
+        if (key === 'is_visually_hidden_from_conversation') {
+          if (value.o === 'remove') active.hidden = false;
+          else if (update) active.hidden = value.v === true;
+        }
+        if (!key && update) {
+          mergeFacts(responseFacts({ metadata: value.v }));
+          if (typeof value.v?.is_visually_hidden_from_conversation === 'boolean') active.hidden = value.v.is_visually_hidden_from_conversation;
+        }
+        if (update && ['resolved_model_slug', 'model_slug'].includes(key)) mergeFacts({ model: textField(value.v) });
+        if (update && key === 'usage') mergeFacts(responseFacts({ usage: value.v }));
+        if (update && /^usage\/(?:prompt|input|context)_tokens$/.test(key)) mergeFacts({ used: countField(value.v) });
+        if (update && /^usage\/(?:completion|output)_tokens$/.test(key)) mergeFacts({ output: countField(value.v) });
+        if (update && contextKeys.includes(key)) mergeFacts({ total: countField(value.v) || null });
+      }
+    }
+
+    if (value.type === 'server_ste_metadata' && active?.facts.replyId === chatIdentifier(value.metadata?.message_id)) {
+      const facts = responseFacts({ metadata: value.metadata });
+      if (active.facts.model) facts.model = null;
+      mergeFacts(facts);
+    }
+    if (value.type === 'conversation_detail_metadata') {
+      requested = textField(value.default_model_slug) ?? requested;
+      if (Array.isArray(value.limits_progress)) limits = projectResponse({ kind: 'init' }, value);
+    }
+    if (value.type === 'message_stream_complete') finished = true;
+
+    publishActive();
     if (Array.isArray(value.v) && (value.o === 'patch' || !value.p)) value.v.forEach(read);
     else if (value.v && !value.p) read(value.v);
   }
 
   return value => {
     read(value);
-    const result = { id, facts };
+    const facts = reply || requested || limits ? { ...reply, ...(requested && { requested }), ...(limits && { limits }) } : null;
+    const result = { id, facts, ...(finished && { finished }) };
     const serialized = JSON.stringify(result);
     if (serialized === previous) return null;
     previous = serialized;
@@ -205,6 +289,7 @@ export function buildContextSnapshot({ conversation, models, init, account, imag
     uploads: images,
     limits: init?.limits ?? [],
     blocked: init?.blocked ?? [],
+    fileSizeMb: init?.fileSizeMb ?? null,
     memory,
     instructions,
   };

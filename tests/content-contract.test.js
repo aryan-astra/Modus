@@ -199,15 +199,17 @@ it('saves the inline title through the native rename dialog on Enter and blur', 
   t.after(() => dom.window.close());
   const { document } = window;
   const header = document.createElement('header');
-  header.innerHTML = '<div class="conversation-title-inline">Old title</div><button aria-label="Chat actions" aria-controls="native-actions">More</button>';
+  header.innerHTML = '<div class="conversation-title-inline">Old title</div><button aria-label="Chat actions" id="native-trigger">More</button>';
   document.body.prepend(header);
   let saves = 0;
   header.querySelector('button').onclick = () => {
     const menu = document.createElement('div');
     menu.id = 'native-actions';
-    menu.innerHTML = '<button role="menuitem">Rename</button>';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-labelledby', 'native-trigger');
+    menu.innerHTML = '<div role="menuitem"><div data-menu-row-content="true"><span>Rename</span><span aria-hidden="true">R</span></div></div>';
     document.body.append(menu);
-    menu.querySelector('button').onclick = () => {
+    menu.querySelector('[role="menuitem"]').onclick = () => {
       menu.remove();
       const dialog = document.createElement('div');
       dialog.setAttribute('role', 'dialog');
@@ -231,12 +233,14 @@ it('saves the inline title through the native rename dialog on Enter and blur', 
   input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
   await waitFor(() => saves === 1);
   assert.equal(header.firstElementChild.textContent, 'First change');
+  await waitFor(() => !rename.hasAttribute('aria-busy'));
   rename.click();
   input = await waitFor(() => header.querySelector('.cgpt-title-input'));
   input.value = 'Second change';
   input.dispatchEvent(new window.FocusEvent('blur'));
   await waitFor(() => saves === 2);
   assert.equal(header.firstElementChild.textContent, 'Second change');
+  await waitFor(() => !rename.hasAttribute('aria-busy'));
   rename.click();
   input = await waitFor(() => header.querySelector('.cgpt-title-input'));
   input.value = 'Cancelled';

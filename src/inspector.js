@@ -1,3 +1,4 @@
+import { modusIcon } from './ui-icons.js';
 import { SNIFF_SOURCE, conversationId, buildContextSnapshot, formatTokenCount } from './context-data.js';
 
 const observations = new Map();
@@ -100,16 +101,12 @@ function getInspector() {
     inspector.setAttribute('aria-label', 'Modus chat activity');
     inspector.innerHTML = `
       <button type="button" id="cgpt-activity-button" class="cgpt-topbtn" aria-controls="cgpt-ctx-popover" aria-expanded="false">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 17V13m5 4V7m6 10v-7m5 7V4"/>
-        </svg>
+        ${modusIcon('activity')}
         <span id="cgpt-badge-label">Activity</span>
-        <svg class="cgpt-activity-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m4 6 4 4 4-4"/>
-        </svg>
+        <span class="cgpt-activity-chevron">${modusIcon('chevron')}</span>
       </button>
-      <div id="cgpt-ctx-popover" class="cgpt-menu" role="region" aria-labelledby="cgpt-activity-heading" tabindex="-1" hidden></div>
-      <div id="cgpt-ctx-warn" class="cgpt-context-warning" hidden>
+      <div id="cgpt-ctx-popover" class="cgpt-menu cgpt-surface" role="region" aria-labelledby="cgpt-activity-heading" tabindex="-1" hidden></div>
+      <div id="cgpt-ctx-warn" class="cgpt-context-warning cgpt-surface" hidden>
         <span role="status">This reply used at least 90% of the reported context window.</span>
         <button type="button" aria-label="Dismiss context warning">&#215;</button>
       </div>`;
@@ -172,7 +169,9 @@ function renderInspector() {
   const button = inspector.querySelector('.cgpt-topbtn');
   const label = _s.modelBadge && snapshot.model ? snapshot.model : 'Activity';
   button.hidden = !_s.modelBadge && !_s.contextBar;
-  button.querySelector('span').textContent = label;
+  button.querySelector('#cgpt-badge-label').textContent = label;
+  if (snapshot.model) button.dataset.responseModel = snapshot.model;
+  else delete button.dataset.responseModel;
   button.title = 'Chat activity';
   button.setAttribute('aria-label', label === 'Activity' ? 'Chat activity' : `Chat activity, response model ${label}`);
   if (button.hidden) closeInspectorDetails();
@@ -191,33 +190,38 @@ function resetLabel(value) {
   return '';
 }
 
-function appendInspectorGroup(panel, title, rows, note) {
-  const reported = rows.filter(([, value]) => value != null && value !== '');
-  if (!reported.length && !note) return;
-  const section = document.createElement('section');
-  const heading = document.createElement('h3');
-  heading.textContent = title;
-  section.append(heading);
-  if (reported.length) {
-    const list = document.createElement('dl');
-    for (const [label, value] of reported) {
-      const row = document.createElement('div');
-      const term = document.createElement('dt');
-      term.textContent = label;
-      const detail = document.createElement('dd');
-      detail.textContent = value;
-      row.append(term, detail);
-      list.append(row);
-    }
-    section.append(list);
+function inspectorRows(rows) {
+  const list = document.createElement('dl');
+  for (const [label, value] of rows) {
+    if (value == null || value === '') continue;
+    const row = document.createElement('div');
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value;
+    row.append(term, detail);
+    list.append(row);
   }
-  if (note) {
-    const hint = document.createElement('p');
-    hint.className = 'cgpt-inspector-note';
-    hint.textContent = note;
-    section.append(hint);
+  return list;
+}
+
+function appendInspectorDetails(panel, label, rows, summary, previous) {
+  const list = inspectorRows(rows);
+  if (!list.children.length) return;
+  const details = document.createElement('details');
+  details.dataset.group = label;
+  details.open = previous.has(label);
+  const header = document.createElement('summary');
+  header.textContent = label;
+  if (summary) {
+    const value = document.createElement('span');
+    value.className = 'cgpt-details-summary';
+    value.textContent = summary;
+    header.append(value);
   }
-  panel.append(section);
+  header.insertAdjacentHTML('beforeend', modusIcon('chevron'));
+  details.append(header, list);
+  panel.append(details);
 }
 
 function formatFeature(feature) {
@@ -226,32 +230,81 @@ function formatFeature(feature) {
 }
 
 function renderInspectorDetails(panel, snapshot) {
+  const previous = new Set([...panel.querySelectorAll('details[open]')].map(details => details.dataset.group));
+  const focus = document.activeElement?.closest?.('#cgpt-ctx-popover summary, #cgpt-ctx-popover button');
+  const lastControl = focus?.closest('details')?.dataset.group || focus?.id;
+  const header = document.createElement('header');
   const heading = document.createElement('h2');
   heading.id = 'cgpt-activity-heading';
   heading.textContent = 'Chat activity';
-  panel.replaceChildren(heading);
+  const close = document.createElement('button');
+  close.id = 'cgpt-activity-close';
+  close.type = 'button';
+  close.className = 'cgpt-ui-button cgpt-icon-button';
+  close.setAttribute('aria-label', 'Close chat activity');
+  close.innerHTML = modusIcon('close');
+  close.onclick = () => closeInspectorDetails(true);
+  header.append(heading, close);
+  panel.replaceChildren(header);
+
   const tokens = value => value == null ? null : formatTokenCount(value);
-  const hasTokenUsage = snapshot.used != null || snapshot.output != null;
+  const hasUsage = snapshot.used != null || snapshot.output != null;
+  const section = document.createElement('section');
+  section.className = 'cgpt-activity-summary';
+  if (_s.modelBadge && snapshot.model) {
+    const label = document.createElement('p');
+    label.className = 'cgpt-activity-caption';
+    label.textContent = 'Response model';
+    const model = document.createElement('p');
+    model.className = 'cgpt-activity-model';
+    model.textContent = snapshot.model;
+    section.append(label, model);
+  }
+  if (_s.contextBar) {
+    const measure = inspectorRows([
+      ['Input tokens', tokens(snapshot.used)],
+      ['Output tokens', tokens(snapshot.output)],
+      ['Context window', tokens(snapshot.total)],
+    ]);
+    if (measure.children.length) {
+      measure.className = 'cgpt-activity-metrics';
+      section.append(measure);
+    }
+    if (snapshot.used != null && snapshot.total != null) {
+      const percentage = Math.round(snapshot.used / snapshot.total * 100);
+      const usage = document.createElement('div');
+      usage.className = 'cgpt-activity-usage';
+      const meter = document.createElement('progress');
+      meter.max = 100;
+      meter.value = Math.min(100, percentage);
+      meter.setAttribute('aria-label', 'Context window used');
+      const label = document.createElement('span');
+      label.textContent = `${percentage}% used`;
+      usage.append(meter, label);
+      section.append(usage);
+    }
+  }
+  const context = inspectorRows([['Conversation default', snapshot.requested], ['Attachments', tokens(snapshot.files)]]);
+  if (context.children.length) section.append(context);
   const contextNote = snapshot.status === 'streaming' ? 'Reading the current reply.'
     : snapshot.status === 'waiting' ? 'Waiting for a conversation response from ChatGPT.'
-    : _s.contextBar && !hasTokenUsage ? 'ChatGPT did not report token usage for this reply.'
+    : _s.contextBar && !hasUsage ? 'ChatGPT did not report token usage for this reply.'
     : null;
-  appendInspectorGroup(panel, 'Conversation', [
-    ['Response model', _s.modelBadge ? snapshot.model : null],
-    ['Conversation default', snapshot.requested],
-    ['Input tokens', _s.contextBar ? tokens(snapshot.used) : null],
-    ['Output tokens', _s.contextBar ? tokens(snapshot.output) : null],
-    ['Context window', _s.contextBar ? tokens(snapshot.total) : null],
-    ['Context used', _s.contextBar && snapshot.used != null && snapshot.total != null ? `${Math.round(snapshot.used / snapshot.total * 100)}%` : null],
-    ['Attachments', tokens(snapshot.files)],
-  ], contextNote);
-  appendInspectorGroup(panel, 'Account', [
+  if (contextNote) {
+    const note = document.createElement('p');
+    note.className = 'cgpt-inspector-note';
+    note.textContent = contextNote;
+    section.append(note);
+  }
+  if (section.children.length) panel.append(section);
+
+  appendInspectorDetails(panel, 'Account', [
     ['Plan', snapshot.plan],
     ['Default model', snapshot.defaultModel],
     ['Memory', snapshot.memory?.enabled == null ? null : snapshot.memory.enabled ? 'On' : 'Off'],
     ['Saved memories', tokens(snapshot.memory?.count)],
     ['Custom instructions', snapshot.instructions?.enabled == null ? null : snapshot.instructions.enabled ? 'On' : 'Off'],
-  ]);
+  ], snapshot.plan, previous);
   const limits = snapshot.limits.map(({ feature, remaining, reset }) => [
     formatFeature(feature),
     [remaining == null ? null : `${remaining} remaining`, resetLabel(reset)].filter(Boolean).join(' \u00B7 '),
@@ -262,10 +315,21 @@ function renderInspectorDetails(panel, snapshot) {
   }
   if (snapshot.fileSizeMb != null) limits.unshift(['Max attachment size', `${snapshot.fileSizeMb} MB`]);
   if (snapshot.blocked.length) limits.push(['Blocked features', snapshot.blocked.map(formatFeature).join(', ')]);
-  appendInspectorGroup(panel, 'Limits', limits);
+  appendInspectorDetails(panel, 'Limits', limits, null, previous);
 
-  const footer = document.createElement('p');
+  const footer = document.createElement('footer');
   footer.className = 'cgpt-inspector-footer';
-  footer.textContent = traffic ? `${traffic.toLocaleString()} API response${traffic === 1 ? '' : 's'} observed on this page` : 'Listening for ChatGPT API responses';
+  const observed = document.createElement('p');
+  observed.textContent = traffic ? `${traffic.toLocaleString()} API response${traffic === 1 ? '' : 's'} observed` : 'Listening for API responses';
+  footer.append(observed);
+  if (conversationId(location.pathname)) {
+    const exportButton = selectionButton('Export chat', 'download', exportCurrentChat);
+    exportButton.id = 'cgpt-activity-export';
+    footer.append(exportButton);
+  }
   panel.append(footer);
+  if (lastControl) {
+    const restored = document.getElementById(lastControl) || [...panel.querySelectorAll('details')].find(details => details.dataset.group === lastControl)?.querySelector('summary');
+    restored?.focus({ preventScroll: true });
+  }
 }

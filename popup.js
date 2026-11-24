@@ -1,3 +1,4 @@
+import { modusIcon } from './src/ui-icons.js';
 import { loadSettings } from './src/settings.js';
 
 const status = document.getElementById('settings-status');
@@ -13,7 +14,9 @@ async function init() {
   version.textContent = `v${chrome.runtime.getManifest().version}`;
   const settings = await loadSettings();
   for (const control of controls) {
-    const key = control.closest('[data-key]').dataset.key;
+    const row = control.closest('[data-key]');
+    const { key, icon } = row.dataset;
+    row.insertAdjacentHTML('afterbegin', modusIcon(icon));
     control.checked = Boolean(settings[key]);
     control.disabled = false;
     control.addEventListener('change', async () => {

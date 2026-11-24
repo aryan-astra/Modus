@@ -11,12 +11,13 @@
 
 import { queryAll, extractId, findSidebarRoot } from './compat/selectors.js';
 import { encrypt, decrypt, isEncrypted, b64Decode, hashPin } from './crypto.js';
+import { modusIcon } from './ui-icons.js';
 import { conversationId } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings } from './settings.js';
 import { scanAndLog, clearLog, exportLog } from './chatlog.js';
 import {
-  extractFromDOM,
+  extractFromDOM, getTranscriptEntries,
   toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
   downloadBlob, printHtml,
 } from './export.js';
@@ -244,29 +245,9 @@ function _migrateChatId(oldId, newId) {
   }).catch(() => {});
 }
 
-function injectCheckboxes() {
-  if (!document.getElementById('cgpt-cb-css')) {
-    const s = document.createElement('style');
-    s.id = 'cgpt-cb-css';
-    s.textContent = `
-      .cgpt-cb{-webkit-appearance:none;appearance:none;position:absolute;left:6px;top:50%;
-        transform:translateY(-50%);width:15px;height:15px;margin:0;padding:0;z-index:99;
-        cursor:pointer;flex-shrink:0;box-sizing:border-box;outline:none;
-        border:1.5px solid rgba(107,114,128,.55);border-radius:3px;background:#fff;
-        transition:opacity .1s,background .12s,border-color .12s;
-        opacity:0 !important;pointer-events:none !important;will-change:opacity;}
-      .cgpt-bulk-item:hover .cgpt-cb,.cgpt-cb:focus-visible{opacity:1 !important;pointer-events:auto !important;}
-      .cgpt-cb:focus-visible{outline:2px solid #59a9f9;outline-offset:2px;}
-      .dark .cgpt-cb{background:#1e1e22;border-color:rgba(255,255,255,.28);}
-      .cgpt-cb:checked{background:transparent;border-color:rgba(0,0,0,.7);opacity:1 !important;pointer-events:auto !important;}
-      .dark .cgpt-cb:checked{background:transparent;border-color:rgba(255,255,255,.7);}
-      .cgpt-cb:checked::after{content:'';display:block;width:5px;height:9px;
-        border:2.5px solid #000;border-top:none;border-left:none;
-        transform:rotate(45deg);position:absolute;top:0px;left:4px;}
-      .dark .cgpt-cb:checked::after{border-color:#fff;}`;
-    document.head.appendChild(s);
-  }
+const selectionInputs = new WeakMap();
 
+function injectCheckboxes() {
   const links = queryAll('sidebarLink', _getHistoryNav() ?? document);
   if (!links.length) return;
   links.forEach((link, idx) => {
@@ -275,14 +256,17 @@ function injectCheckboxes() {
     const chatId = _resolveChatId(rawChatId) || rawChatId;
     const previousId = link.dataset.cgptId;
     if (link.dataset.cgptItem && previousId === chatId) {
-      const checkbox = link.querySelector('.cgpt-cb');
-      if (checkbox) checkbox.dataset.index = idx;
+      const checkbox = selectionInputs.get(link);
+      if (checkbox) {
+        checkbox.dataset.index = idx;
+        checkbox.checked = _selectedIds.has(chatId);
+      }
       return;
     }
     _trackPathAlias(previousId, chatId);
     if (link.dataset.cgptItem) {
       link.dataset.cgptId = chatId;
-      const existingCb = link.querySelector('.cgpt-cb');
+      const existingCb = selectionInputs.get(link);
       if (existingCb) {
         existingCb.dataset.chatId = chatId;
         existingCb.dataset.index = idx;
@@ -302,12 +286,10 @@ function injectCheckboxes() {
     link.dataset.cgptId = chatId;
     link.dataset.cgptIndex = idx;
     link.classList.add('cgpt-bulk-item');
-    link.style.setProperty('position', 'relative', 'important');
-    link.style.setProperty('overflow', 'visible', 'important');
 
     const cb = document.createElement('input');
     cb.type = 'checkbox'; cb.className = 'cgpt-cb';
-    cb.setAttribute('aria-label', 'Select chat');
+    cb.setAttribute('aria-label', `Select ${link.getAttribute('aria-label') || link.textContent.trim() || 'chat'}`);
     cb.dataset.chatId = chatId; cb.dataset.index = idx;
     cb.checked = _selectedIds.has(chatId);
 
@@ -324,18 +306,29 @@ function injectCheckboxes() {
           const i = +o.dataset.index;
           if (i >= lo && i <= hi) {
             o.checked = st;
-            o.closest('.cgpt-bulk-item')?.style.setProperty('padding-left', st ? '28px' : '', 'important');
             st ? _selectedIds.add(o.dataset.chatId) : _selectedIds.delete(o.dataset.chatId);
           }
         });
       } else {
         cb.checked ? _selectedIds.add(currentChatId) : _selectedIds.delete(currentChatId);
       }
-      link.style.setProperty('padding-left', cb.checked ? '28px' : '', 'important');
       _lastCb = cb;
       _renderActionBar();
     });
-    link.insertBefore(cb, link.firstChild);
+    const select = document.createElement('label');
+    select.className = 'cgpt-select-control';
+    const appearance = document.createElement('span');
+    appearance.className = 'cgpt-select-mark';
+    appearance.innerHTML = modusIcon('check');
+    select.append(cb, appearance);
+    selectionInputs.set(link, cb);
+    const parent = link.parentElement;
+    if (parent && parent.querySelectorAll(':scope > a[href]').length === 1) {
+      parent.classList.add('cgpt-select-row');
+      link.before(select);
+    } else {
+      link.prepend(select);
+    }
 
     if (_s.alphaMode && _lockedIds.has(chatId)) {
       link.dataset.cgptLocked = '1';
@@ -357,86 +350,53 @@ function injectCheckboxes() {
 // ---------------------------------------------------------------------------
 // ACTION BAR
 // ---------------------------------------------------------------------------
-let _sbBgCache = null;
-function _getSbBg() {
-  if (_sbBgCache) return _sbBgCache;
-  let el = document.querySelector('nav');
-  while (el && el !== document.body) {
-    const bg = getComputedStyle(el).backgroundColor;
-    if (bg && bg !== 'rgba(0, 0, 0, 0)') { _sbBgCache = bg; return bg; }
-    el = el.parentElement;
-  }
-  _sbBgCache = isDark() ? '#171717' : '#f9f9f9';
-  return _sbBgCache;
+function selectionButton(label, icon, action, style = '') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `cgpt-ui-button ${style}`;
+  if (icon) button.innerHTML = modusIcon(icon);
+  const title = document.createElement('span');
+  title.textContent = label;
+  button.append(title);
+  button.addEventListener('click', action);
+  return button;
 }
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { _sbBgCache = null; });
 
 function _renderActionBar() {
   let bar = document.getElementById('cgpt-action-bar');
-  if (_selectedIds.size === 0) { bar?.remove(); return; }
-  const dark = isDark();
-  const bdr = dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.10)';
-  const clr = dark ? '#ececec' : '#111';
-  const btnB = dark ? 'rgba(255,255,255,.09)' : 'rgba(0,0,0,.07)';
-  const sb = _getSbBg();
+  if (!_selectedIds.size) { bar?.remove(); return; }
   if (!bar) {
-    bar = document.createElement('div'); bar.id = 'cgpt-action-bar';
-    Object.assign(bar.style, {
-      position:'fixed', bottom:'0', left:'0', width:'260px',
-      display:'flex', flexDirection:'column', gap:'8px',
-      padding:'12px 10px 16px', zIndex:'99999',
-      boxSizing:'border-box', fontFamily:'inherit', contain:'layout style'
-    });
+    bar = document.createElement('section');
+    bar.id = 'cgpt-action-bar';
+    bar.className = 'cgpt-surface';
+    bar.setAttribute('aria-label', 'Selected chats');
 
-    const topRow = document.createElement('div');
-    Object.assign(topRow.style, { display:'flex', alignItems:'center', gap:'6px' });
-    const cnt = document.createElement('span'); cnt.id = 'cgpt-count';
-    Object.assign(cnt.style, { fontWeight:'700', fontSize:'13px', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', flex:'1' });
-    const expBtn = _mkBtn('Export', () => _showExportModal());
-    expBtn.id = 'cgpt-exp-btn';
-    Object.assign(expBtn.style, { fontSize:'11px', padding:'4px 8px', flexShrink:'0' });
-    topRow.append(cnt, expBtn);
+    const summary = document.createElement('div');
+    summary.className = 'cgpt-selection-summary';
+    const count = document.createElement('span');
+    count.id = 'cgpt-count';
+    count.setAttribute('aria-live', 'polite');
+    summary.append(count, selectionButton('All shown', null, _selectAll), selectionButton('Clear', null, _deselectAll));
 
-    const btnRow = document.createElement('div');
-    Object.assign(btnRow.style, { display:'flex', gap:'5px', flexWrap:'wrap' });
-    const lockBtn = _mkBtn('Lock', () => _bulkLock().catch(error => console.error('[Modus] Vault update failed:', error.message)));
-    lockBtn.id = 'cgpt-lock-btn';
-    btnRow.append(
-      _mkBtn('All shown', () => _selectAll()),
-      _mkBtn('None',    () => _deselectAll()),
-      lockBtn,
-      _mkBtn('Archive', () => _bulkAction('archive')),
-      _mkBtn('Delete',  () => _bulkAction('delete'), true)
-    );
-    btnRow.querySelectorAll('.cgpt-ab-btn').forEach(b => b.style.flex = '1');
-    bar.append(topRow, btnRow);
+    const actions = document.createElement('div');
+    actions.className = 'cgpt-selection-actions';
+    const exportButton = selectionButton('Export', 'download', () => _showExportModal([..._selectedIds]), 'cgpt-is-primary');
+    exportButton.id = 'cgpt-exp-btn';
+    const lock = selectionButton('Lock', 'lock', () => _bulkLock().catch(error => console.error('[Modus] Vault update failed:', error.message)));
+    lock.id = 'cgpt-lock-btn';
+    actions.append(exportButton, lock, selectionButton('Archive', 'archive', () => _bulkAction('archive')),
+      selectionButton('Delete', 'trash', () => _bulkAction('delete'), 'cgpt-is-danger'));
+    bar.append(summary, actions);
     document.body.appendChild(bar);
   }
-  Object.assign(bar.style, { background:sb, borderTop:`1px solid ${bdr}`, color:clr, boxShadow: dark ? '0 -6px 24px rgba(0,0,0,.55)' : '0 -6px 24px rgba(0,0,0,.12)' });
-  bar.querySelectorAll('.cgpt-ab-btn').forEach(b => {
-    const danger = b.dataset.danger === '1';
-    Object.assign(b.style, { background: danger ? '#c0392b' : btnB, color: danger ? '#fff' : clr, border:`1px solid ${danger ? 'transparent' : bdr}` });
-  });
-  const count = document.getElementById('cgpt-count');
-  if (!_bulkRunning) count.textContent = `${_selectedIds.size} selected`;
-  const lockBtn = document.getElementById('cgpt-lock-btn');
-  if (lockBtn) {
-    lockBtn.style.display = _s.alphaMode ? '' : 'none';
-    const allLocked = _selectedIds.size > 0 && [..._selectedIds].every(id => _lockedIds.has(id));
-    lockBtn.textContent = allLocked ? 'Unlock' : 'Lock';
-  }
-  const expBtn = document.getElementById('cgpt-exp-btn');
-  if (expBtn) expBtn.style.display = _s.alphaMode ? '' : 'none';
-}
-
-function _mkBtn(label, fn, danger = false) {
-  const b = document.createElement('button');
-  b.type = 'button'; b.textContent = label; b.className = 'cgpt-ab-btn'; b.dataset.danger = danger ? '1' : '0';
-  Object.assign(b.style, { border:'none', borderRadius:'7px', padding:'5px 6px', fontSize:'12px', fontWeight:'500', cursor:'pointer', flexShrink:'0', fontFamily:'inherit', transition:'opacity .1s' });
-  b.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); fn(); });
-  b.addEventListener('mouseenter', () => b.style.opacity = '.75', { passive: true });
-  b.addEventListener('mouseleave', () => b.style.opacity = '1', { passive: true });
-  return b;
+  const nav = _getHistoryNav()?.getBoundingClientRect();
+  if (nav?.width) bar.style.setProperty('--cgpt-selection-width', `${Math.round(nav.width)}px`);
+  if (!_bulkRunning) bar.querySelector('#cgpt-count').textContent = `${_selectedIds.size} selected`;
+  const lock = bar.querySelector('#cgpt-lock-btn');
+  const unlock = [..._selectedIds].every(id => _lockedIds.has(id));
+  lock.hidden = !_s.alphaMode;
+  lock.querySelector('span').textContent = unlock ? 'Unlock' : 'Lock';
+  lock.querySelector('svg').outerHTML = modusIcon(unlock ? 'unlock' : 'lock');
 }
 
 // Bulk actions use the native controls for chats already visible in the sidebar.
@@ -447,19 +407,19 @@ function _selectAll() {
     if (!cb.getClientRects().length) return;
     cb.checked = true;
     _selectedIds.add(cb.dataset.chatId);
-    cb.closest('.cgpt-bulk-item')?.style.setProperty('padding-left', '28px', 'important');
   });
   _renderActionBar();
 }
 
 function _deselectAll() {
+  const returnFocus = document.getElementById('cgpt-action-bar')?.contains(document.activeElement) ? _lastCb : null;
   _selectedIds.clear();
   _lastCb = null;
   document.querySelectorAll('.cgpt-cb').forEach(cb => {
     cb.checked = false;
-    cb.closest('.cgpt-bulk-item')?.style.removeProperty('padding-left');
   });
   _renderActionBar();
+  returnFocus?.focus({ preventScroll: true });
 }
 
 function _nativeControl(root, selector, label) {
@@ -592,8 +552,18 @@ function _modal({ title, message, buttons }) {
 // ---------------------------------------------------------------------------
 // FEATURE 3 — Compact Sidebar
 // ---------------------------------------------------------------------------
-const compactItems = new Set(['images', 'plugins', 'apps', 'codex', 'deep_research', 'library', 'scheduled']);
+const compactItems = {
+  images: ['Images', 'image'],
+  scheduled: ['Tasks', 'schedule'],
+  library: ['Library', 'library'],
+  plugins: ['Plugins', 'plugins'],
+  apps: ['Apps', 'plugins'],
+  codex: ['Codex', 'code'],
+  deep_research: ['Research', 'compass'],
+  explore: ['Explore', 'compass'],
+};
 let compactSources = [];
+let exploreObserver;
 
 function _getHistoryNav() {
   return document.querySelector('[aria-label="Chat history"]') || findSidebarRoot();
@@ -610,9 +580,50 @@ function _sidebarRow(element) {
 }
 
 function _clearCompactSidebar() {
+  exploreObserver?.disconnect();
   document.getElementById('cgpt-icon-grid')?.remove();
-  compactSources.forEach(({ row }) => delete row.dataset.cgptGridHidden);
+  for (const { row, native, name, tabindex, ariaHidden } of compactSources) {
+    delete row.dataset.cgptGridHidden;
+    if (name !== 'explore') continue;
+    delete native.dataset.cgptExploreSource;
+    native.style.removeProperty('--cgpt-explore-left');
+    native.style.removeProperty('--cgpt-explore-top');
+    if (tabindex === null) native.removeAttribute('tabindex'); else native.setAttribute('tabindex', tabindex);
+    if (ariaHidden === null) native.removeAttribute('aria-hidden'); else native.setAttribute('aria-hidden', ariaHidden);
+  }
   compactSources = [];
+}
+
+function _connectExploreShortcut(button, native) {
+  const synchronize = () => {
+    const expanded = native.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(expanded));
+    const menu = native.getAttribute('aria-controls');
+    if (menu && expanded) button.setAttribute('aria-controls', menu);
+    if (!expanded) {
+      button.removeAttribute('aria-controls');
+      requestAnimationFrame(() => { if (document.activeElement === native) button.focus(); });
+    }
+  };
+  button.setAttribute('aria-haspopup', 'menu');
+  exploreObserver = new MutationObserver(synchronize);
+  exploreObserver.observe(native, { attributes: true, attributeFilter: ['aria-expanded', 'aria-controls'] });
+  synchronize();
+  button.addEventListener('click', () => {
+    if (!native.isConnected || native.getAttribute('aria-expanded') === 'true') return;
+    const anchor = button.getBoundingClientRect();
+    native.style.setProperty('--cgpt-explore-left', `${Math.round(anchor.left)}px`);
+    native.style.setProperty('--cgpt-explore-top', `${Math.round(anchor.bottom)}px`);
+    native.click();
+    // Radix dropdowns use Enter rather than click on the anchor.
+    if (native.getAttribute('aria-expanded') !== 'true') {
+      requestAnimationFrame(() => {
+        if (native.isConnected && native.getAttribute('aria-expanded') !== 'true') {
+          native.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        }
+      });
+    }
+  });
 }
 
 function setupCompactSidebar() {
@@ -621,16 +632,19 @@ function setupCompactSidebar() {
   const sources = [];
   const seen = new Set();
   for (const native of nav.querySelectorAll('a, button')) {
-    if (native.closest('#cgpt-icon-grid') || (native.hasAttribute('aria-haspopup') && native.getAttribute('aria-haspopup') !== 'false')) continue;
+    if (native.closest('#cgpt-icon-grid') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
     const href = native.getAttribute('href') || '';
     const label = (native.getAttribute('aria-label') || native.textContent).trim();
     const name = native.getAttribute('data-octane-navigation-item') || href.match(/^\/([a-z_]+)(?:[/?#]|$)/)?.[1] || label.toLowerCase();
-    if (!compactItems.has(name) || seen.has(name)) continue;
+    if (!Object.hasOwn(compactItems, name) || seen.has(name)) continue;
+    if (native.hasAttribute('aria-haspopup') && native.getAttribute('aria-haspopup') !== 'false' && name !== 'explore') continue;
     const row = _sidebarRow(native);
     if (row !== native && row.querySelectorAll('a, button').length !== 1) continue;
     if (!native.getClientRects().length && row.dataset.cgptGridHidden !== '1') continue;
+    const previous = compactSources.find(source => source.native === native);
     seen.add(name);
-    sources.push({ native, row, label: label || name.replaceAll('_', ' ') });
+    sources.push({ native, row, name, label, tabindex: previous ? previous.tabindex : native.getAttribute('tabindex'),
+      ariaHidden: previous ? previous.ariaHidden : native.getAttribute('aria-hidden') });
   }
 
   const grid = document.getElementById('cgpt-icon-grid');
@@ -640,29 +654,32 @@ function setupCompactSidebar() {
   const first = sources[0]?.row;
   if (!first) return;
 
-  // Keep the control in the sidebar's scroll flow. If the source is a list
-  // item, the replacement belongs in that same list.
   const group = document.createElement(first.matches('li') ? 'li' : 'div');
   group.id = 'cgpt-icon-grid';
   group.setAttribute('aria-label', 'ChatGPT shortcuts');
-  for (const { native, label } of sources) {
+  for (const { native, name, label, row } of sources) {
+    const [short, icon] = compactItems[name];
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'cgpt-grid-btn';
-    button.setAttribute('aria-label', label);
-    button.title = label;
-    const icon = native.querySelector('svg, img');
-    if (icon) {
-      const copy = icon.cloneNode(true);
-      copy.removeAttribute('id');
-      copy.setAttribute('aria-hidden', 'true');
-      button.append(copy);
-    } else button.textContent = label[0]?.toUpperCase();
-    button.addEventListener('click', () => { if (native.isConnected) native.click(); });
+    button.setAttribute('aria-label', label || short);
+    button.title = label || short;
+    button.innerHTML = modusIcon(icon);
+    const title = document.createElement('span');
+    title.textContent = short;
+    button.append(title);
+    if (name === 'explore') {
+      native.dataset.cgptExploreSource = '1';
+      native.setAttribute('tabindex', '-1');
+      native.setAttribute('aria-hidden', 'true');
+      _connectExploreShortcut(button, native);
+    } else {
+      row.dataset.cgptGridHidden = '1';
+      button.addEventListener('click', () => { if (native.isConnected) native.click(); });
+    }
     group.append(button);
   }
   first.before(group);
-  for (const { row } of sources) row.dataset.cgptGridHidden = '1';
   compactSources = sources;
 }
 
@@ -771,7 +788,7 @@ function _ensureLockIcon(link, id) {
 }
 
 function _vaultMessageId(el, role, text) {
-  const explicit = el?.getAttribute('data-message-id') || el?.getAttribute('id') || '';
+  const explicit = el?.getAttribute('data-message-id') || el?.getAttribute('data-chatgpt-search-unit-key') || el?.getAttribute('id') || '';
   if (explicit) return `${role}:${explicit}`;
   let hash = 2166136261;
   for (const char of text) {
@@ -779,11 +796,6 @@ function _vaultMessageId(el, role, text) {
     hash = Math.imul(hash, 16777619);
   }
   return `${role}:h${(hash >>> 0).toString(16)}`;
-}
-
-function _vaultMessageText(el) {
-  const prose = el?.querySelector('.markdown, [class*="prose"], [class*="markdown"], [data-message-content]') || el;
-  return (prose?.innerText || prose?.textContent || '').trim();
 }
 
 async function _loadVaultRecords() {
@@ -837,13 +849,10 @@ async function _decryptVaultMessages(chatId) {
 
 async function _scanVaultMessages(chatId) {
   if (!chatId || !_vaultPassphrase || !_encryptedIds.has(chatId)) return;
-  const elements = queryAll('msgBlock');
   if (chatId !== _chatIdFromPath()) return;
-  for (const element of elements) {
-    const role = element.getAttribute('data-message-author-role') || element.getAttribute('data-message-role');
-    if (role !== 'user' && role !== 'assistant') continue;
+  for (const { role, text, element } of getTranscriptEntries()) {
     if (chatId !== _chatIdFromPath()) return;
-    await _recordVaultMessage(chatId, role, _vaultMessageText(element), element);
+    await _recordVaultMessage(chatId, role, text, element);
   }
 }
 
@@ -1188,57 +1197,115 @@ async function setupVault() {
 // ---------------------------------------------------------------------------
 // FEATURE 10 — Export (improved, DOM-first)
 // ---------------------------------------------------------------------------
-function _showExportModal() {
-  const dark = isDark();
-  const overlay = document.createElement('div');
-  Object.assign(overlay.style, { position:'fixed', inset:'0', background:'rgba(0,0,0,.6)', zIndex:'1000001', display:'flex', alignItems:'center', justifyContent:'center', fontFamily:'inherit' });
-  const box = document.createElement('div');
-  Object.assign(box.style, { background:dark?'#111':'#fff', color:dark?'#f0f0f0':'#111', border:dark?'1px solid rgba(255,255,255,.1)':'1px solid rgba(0,0,0,.1)', borderRadius:'10px', padding:'22px', width:'min(340px,92vw)', boxShadow:'0 16px 48px rgba(0,0,0,.4)', display:'flex', flexDirection:'column', gap:'12px' });
-  const ttl = document.createElement('div'); ttl.style.cssText='font-weight:700;font-size:14.5px;letter-spacing:-.01em';
-  ttl.textContent = `Export ${_selectedIds.size} conversation${_selectedIds.size>1?'s':''}`;
-  const sub = document.createElement('div'); sub.style.cssText='font-size:11.5px;opacity:.4';
-  sub.textContent = 'Select a format:';
-  const formats = [
-    { id:'md',  label:'Markdown (.md)',   desc:'Code blocks, headers, formatting' },
-    { id:'txt', label:'Plain Text (.txt)', desc:'Clean transcript, universally readable' },
-    { id:'pdf', label:'PDF',               desc:'Whitepaper layout via print dialog' },
-    { id:'json',label:'JSON (.json)',      desc:'Structured data for developers' },
-    { id:'ctx', label:'Context Package',   desc:'Portable context for one conversation' },
-  ];
-  let chosen = 'md';
-  const fmtWrap = document.createElement('div'); fmtWrap.style.cssText='display:flex;flex-direction:column;gap:5px';
-  const selBorder = dark?'#fff':'#000';
-  const selBg = dark?'rgba(255,255,255,.06)':'rgba(0,0,0,.04)';
-  const defBorder = dark?'rgba(255,255,255,.1)':'rgba(0,0,0,.09)';
-  formats.filter(format => format.id !== 'ctx' || _selectedIds.size === 1).forEach(f => {
-    const btn = document.createElement('button'); btn.dataset.fmt = f.id;
-    Object.assign(btn.style, { display:'flex', alignItems:'center', gap:'10px', padding:'9px 11px', border:`1.5px solid ${defBorder}`, borderRadius:'7px', background:'none', cursor:'pointer', fontFamily:'inherit', color:dark?'#f0f0f0':'#111', textAlign:'left', transition:'border-color .1s,background .1s' });
-    btn.innerHTML = `<span><span style="display:block;font-weight:600;font-size:12.5px">${f.label}</span><span style="display:block;font-size:10.5px;opacity:.4;margin-top:1px">${f.desc}</span></span>`;
-    const mark = () => { chosen=f.id; fmtWrap.querySelectorAll('button').forEach(b=>{const a=b.dataset.fmt===f.id; b.style.borderColor=a?selBorder:defBorder; b.style.background=a?selBg:'none';}); };
-    btn.addEventListener('click', mark); if (f.id==='md') setTimeout(mark,0);
-    fmtWrap.appendChild(btn);
+const exportFormats = [
+  { id: 'md', name: 'Markdown', extension: '.md', icon: 'file', summary: 'Keeps headings, lists and code' },
+  { id: 'txt', name: 'Plain text', extension: '.txt', icon: 'rows', summary: 'A readable transcript for any editor' },
+  { id: 'pdf', name: 'PDF', extension: '', icon: 'file', summary: 'Opens a print-ready transcript' },
+  { id: 'json', name: 'JSON', extension: '.json', icon: 'code', summary: 'Structured data with message roles' },
+  { id: 'ctx', name: 'Context package', extension: '.txt', icon: 'copy', summary: 'One chat, ready to share with another AI' },
+];
+
+function _showExportModal(ids) {
+  if (!ids.length || document.getElementById('cgpt-export-sheet')) return;
+  const focus = document.activeElement;
+  const previousFocus = focus?.closest('#cgpt-ctx-popover') ? document.getElementById('cgpt-activity-button') : focus;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'cgpt-export-sheet';
+  dialog.className = 'cgpt-surface';
+  dialog.setAttribute('aria-labelledby', 'cgpt-export-title');
+  dialog.innerHTML = `
+    <form>
+      <header class="cgpt-export-header">
+        <div class="cgpt-export-emblem">${modusIcon('download')}</div>
+        <button class="cgpt-ui-button cgpt-export-close" type="button" aria-label="Close export">${modusIcon('close')}</button>
+        <h2 id="cgpt-export-title">${ids.length === 1 ? 'Export chat' : `Export ${ids.length} chats`}</h2>
+        <p>Save a copy of the messages available in this browser.</p>
+      </header>
+      <fieldset>
+        <legend>File format</legend>
+        <div class="cgpt-export-formats"></div>
+      </fieldset>
+      <footer class="cgpt-export-footer">
+        <p role="status" class="cgpt-export-status" hidden></p>
+        <button class="cgpt-ui-button cgpt-is-primary" type="submit">${modusIcon('download')}<span>Download .md</span></button>
+      </footer>
+    </form>`;
+
+  const form = dialog.querySelector('form');
+  const list = dialog.querySelector('.cgpt-export-formats');
+  const fields = dialog.querySelector('fieldset');
+  const state = dialog.querySelector('.cgpt-export-status');
+  const submit = dialog.querySelector('[type="submit"]');
+  const close = dialog.querySelector('.cgpt-export-close');
+  const submitLabel = submit.querySelector('span');
+  let format = exportFormats[0];
+  for (const option of exportFormats.filter(item => item.id !== 'ctx' || ids.length === 1)) {
+    const label = document.createElement('label');
+    label.className = 'cgpt-format-option';
+    label.innerHTML = `
+      <input type="radio" name="format" value="${option.id}">
+      <span class="cgpt-format-icon">${modusIcon(option.icon)}</span>
+      <span class="cgpt-format-copy"><strong>${option.name}</strong><small>${option.summary}</small></span>
+      <span class="cgpt-format-extension">${option.extension}</span>
+      <span class="cgpt-format-mark">${modusIcon('check')}</span>`;
+    const radio = label.querySelector('input');
+    radio.checked = option === format;
+    radio.addEventListener('change', () => {
+      format = option;
+      submitLabel.textContent = option.id === 'pdf' ? 'Open print view' : `Download ${option.extension}`;
+      state.hidden = true;
+    });
+    list.append(label);
+  }
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => { if (event.target === dialog && !submit.disabled) dialog.close(); });
+  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }, { once: true });
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const buttonTitle = submitLabel.textContent;
+    let printWindow;
+    try {
+      if (format.id === 'pdf') {
+        printWindow = window.open('', '_blank', 'width=940,height=720');
+        if (!printWindow) throw new Error('Allow pop-ups to open the print view.');
+      }
+      submit.disabled = close.disabled = fields.disabled = true;
+      submitLabel.textContent = 'Preparing export';
+      state.hidden = false;
+      state.classList.remove('cgpt-export-error');
+      await _runExport(format.id, ids, state, printWindow);
+      dialog.close();
+    } catch (error) {
+      printWindow?.close();
+      state.textContent = error.message;
+      state.hidden = false;
+      state.classList.add('cgpt-export-error');
+    } finally {
+      submit.disabled = close.disabled = fields.disabled = false;
+      submitLabel.textContent = buttonTitle;
+    }
   });
-  const prog = document.createElement('div'); prog.style.cssText='font-size:11px;opacity:.4;min-height:14px;text-align:center';
-  const expBtn = document.createElement('button'); expBtn.textContent='Export';
-  Object.assign(expBtn.style, { background:dark?'#fff':'#000', color:dark?'#000':'#fff', border:'none', borderRadius:'7px', padding:'10px', fontSize:'13px', fontWeight:'600', cursor:'pointer', fontFamily:'inherit', transition:'opacity .1s' });
-  expBtn.addEventListener('click', async () => {
-    expBtn.disabled=true; expBtn.style.opacity='.35'; expBtn.textContent='Exporting…';
-    try { await _runExport(chosen, prog); overlay.remove(); }
-    catch(e) { prog.textContent='Error: '+e.message; expBtn.disabled=false; expBtn.style.opacity='1'; expBtn.textContent='Export'; }
-  });
-  const cancelBtn = document.createElement('button'); cancelBtn.textContent='Cancel';
-  Object.assign(cancelBtn.style, { background:'none', color:dark?'rgba(255,255,255,.3)':'rgba(0,0,0,.3)', border:'none', fontSize:'12px', cursor:'pointer', fontFamily:'inherit' });
-  cancelBtn.onclick = () => overlay.remove();
-  overlay.addEventListener('click', e => { if(e.target===overlay) overlay.remove(); });
-  box.append(ttl, sub, fmtWrap, prog, expBtn, cancelBtn);
-  overlay.appendChild(box); document.body.appendChild(overlay);
+  document.body.append(dialog);
+  closeInspectorDetails();
+  dialog.showModal();
+  form.querySelector('input:checked')?.focus();
 }
 
-async function _runExport(format, progress) {
-  if (!_extCtxOk()) throw new Error('Extension reloaded — please refresh the page');
+function exportCurrentChat() {
+  const id = _resolveChatId(_chatIdFromPath());
+  if (id) _showExportModal([id]);
+}
+
+async function _runExport(format, ids, progress, printWindow) {
+  if (!_extCtxOk()) throw new Error('Refresh ChatGPT and try again.');
 
   const convos = [];
-  const ids = [..._selectedIds];
   for (const [index, id] of ids.entries()) {
     if (progress) progress.textContent = `Reading ${index + 1} of ${ids.length}…`;
     let convo;
@@ -1257,14 +1324,14 @@ async function _runExport(format, progress) {
   if (!convos.length) throw new Error('Select a chat first.');
 
   const date = new Date().toISOString().slice(0,10);
-  const sanitize = t => (t||'chat').replace(/[^\w\s-]/g,'').trim().replace(/\s+/g,'_').slice(0,60)||'chat';
+  const sanitize = t => (t||'chat').replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'_').slice(0,60)||'chat';
   const base = convos.length===1 ? `${sanitize(convos[0].title)}_${date}` : `chatgpt-export_${date}`;
 
   if (format==='md')   downloadBlob(toMarkdown(convos), `${base}.md`, 'text/markdown');
   if (format==='txt')  downloadBlob(toPlainText(convos), `${base}.txt`, 'text/plain');
   if (format==='json') downloadBlob(toJSON(convos), `${base}.json`, 'application/json');
   if (format==='ctx')  downloadBlob(toContextPackage(convos[0]), `${base}_context.txt`, 'text/plain');
-  if (format==='pdf')  printHtml(toPdfHtml(convos));
+  if (format==='pdf')  printHtml(toPdfHtml(convos), printWindow);
 }
 
 // Batch sidebar and conversation updates on native DOM changes.
@@ -1309,7 +1376,6 @@ function _onNav() {
   lastPath = location.pathname;
   const replacesTemporary = before?.startsWith('WEB:') && after && !after.startsWith('WEB:');
   if (replacesTemporary) _trackPathAlias(before, after);
-  _sbBgCache = null;
   closeInspectorDetails();
   _rememberPendingId();
   scheduleRefresh();
@@ -1322,13 +1388,13 @@ const _mutObs = new MutationObserver(mutations => {
   _onNav();
   for (const mutation of mutations) {
     const element = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
-    if (!element || element.closest('#cgpt-top-inspector, #cgpt-action-bar, #cgpt-icon-grid, [data-cgpt-vault-row], [data-cgpt-dg-hdr]')) continue;
+    if (!element || element.closest('#cgpt-top-inspector, #cgpt-action-bar, #cgpt-export-sheet, #cgpt-icon-grid, [data-cgpt-vault-row], [data-cgpt-dg-hdr]')) continue;
     if (mutation.type === 'childList') {
       const changed = [...mutation.addedNodes, ...mutation.removedNodes];
       if (changed.length && changed.every(node => node.nodeType === 1 &&
         node.matches('[id^="cgpt-"], [class^="cgpt-"], [data-cgpt-vault-row], [data-cgpt-dg-hdr]'))) continue;
     }
-    if (element.closest('main, #main')) {
+    if (element.closest('main, #main, [role="region"][aria-label="Conversation"]')) {
       scheduleLog();
       if (mutation.type === 'childList' && [...mutation.addedNodes].some(node => node.nodeType === 1 &&
         (node.matches('[data-message-author-role], [data-message-role]') ||
@@ -1364,14 +1430,14 @@ function _apply(key) {
       break;
     case 'bulkActions':
       if (_s.bulkActions) { injectCheckboxes(); if (_s.alphaMode) _renderVaultHeader(); break; }
-      document.querySelectorAll('.cgpt-cb').forEach(cb => cb.remove());
+      document.querySelectorAll('.cgpt-select-control').forEach(control => control.remove());
+      document.querySelectorAll('.cgpt-select-row').forEach(row => row.classList.remove('cgpt-select-row'));
       document.querySelectorAll('.cgpt-bulk-item').forEach(link => {
         link.style.removeProperty('position'); link.style.removeProperty('overflow'); link.style.removeProperty('padding-left');
         link.classList.remove('cgpt-bulk-item');
         delete link.dataset.cgptItem; delete link.dataset.cgptId; delete link.dataset.cgptIndex;
       });
       document.getElementById('cgpt-action-bar')?.remove();
-      document.getElementById('cgpt-cb-css')?.remove();
       _selectedIds.clear(); _lastCb = null;
       break;
     case 'compactSidebar':

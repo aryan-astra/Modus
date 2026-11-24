@@ -16,24 +16,13 @@ export function extractFromDOM() {
   const chatId = conversationId(location.pathname);
   if (!chatId) return null;
 
-  const titleEl = document.querySelector('[data-testid="conversation-title"]') ||
-                  document.querySelector('nav a[aria-current="page"]') ||
-                  document.querySelector('main h1');
-  const title = (titleEl?.textContent || 'Untitled').trim();
-  const modelLabel = document.getElementById('cgpt-activity-button')?.getAttribute('aria-label');
-  const model = modelLabel?.startsWith('Chat activity, response model ') ? modelLabel.slice('Chat activity, response model '.length) : null;
+  const titleEl = document.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
+  const title = titleEl?.textContent.trim() || document.title.trim() || 'Untitled';
+  const model = document.getElementById('cgpt-activity-button')?.dataset.responseModel || null;
 
-  const msgs = [];
-  const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]');
-  msgEls.forEach(el => {
-    const role = el.getAttribute('data-message-author-role') || el.getAttribute('data-message-role');
-    if (role !== 'user' && role !== 'assistant') return;
-    // Get the actual message content
-    const prose = el.querySelector('.markdown, [class*="prose"], [class*="markdown"], [data-submit-message-animation-target], [data-message-content]') ||
-                  el;
-    const text = (prose.innerText || prose.textContent || '').trim();
-    if (!text) return;
-    msgs.push({ role, text });
+  const msgs = getTranscriptEntries().map(({ role, text, body }) => {
+    const markdown = role === 'assistant' ? exportMarkdownNode(body).trim() : '';
+    return { role, text, ...(markdown && markdown !== text ? { markdown } : {}) };
   });
 
   return {
@@ -43,6 +32,63 @@ export function extractFromDOM() {
     messages: msgs,
     source: 'DOM',
   };
+}
+
+export function getTranscriptEntries() {
+  const transcript = document.querySelector('[role="region"][aria-label="Conversation"]') || document;
+  const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
+  const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
+  const seen = new Set();
+  const msgs = [];
+  const messageNodes = transcript.querySelectorAll(modern);
+  for (const node of messageNodes.length ? messageNodes : transcript.querySelectorAll(legacy)) {
+    const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||
+      node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
+    const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');
+    if (id && seen.has(id)) continue;
+    const source = role === 'user'
+      ? node.querySelector('[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]')
+      : node.querySelector('[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]');
+    if (!source && node.matches(modern)) continue;
+    const body = source || node;
+    const text = (body.innerText || body.textContent || '').trim();
+    if (!text) continue;
+    if (id) seen.add(id);
+    msgs.push({ role, text, element: node, body });
+  }
+  return msgs;
+}
+
+function exportMarkdownNode(node) {
+  if (node.nodeType === 3) return node.textContent;
+  if (node.nodeType !== 1 || node.matches('button, [role="button"], [hidden], [aria-hidden="true"], [data-markdown-copy="exclude"]')) return '';
+  const tag = node.tagName;
+  if (tag === 'BR') return '\n';
+  if (tag === 'PRE') {
+    const code = node.querySelector('code') || node;
+    const fence = '`'.repeat(Math.max(3, ...[...code.textContent.matchAll(/`+/g)].map(match => match[0].length + 1)));
+    const language = code.className?.match?.(/(?:^|\s)language-([\w+-]+)/)?.[1] || '';
+    return `\n\n${fence}${language}\n${code.textContent.replace(/\n$/, '')}\n${fence}\n\n`;
+  }
+  const content = [...node.childNodes].map(exportMarkdownNode).join('');
+  if (!content.trim()) return content;
+  if (tag === 'CODE') {
+    const fence = '`'.repeat(1 + Math.max(0, ...[...content.matchAll(/`+/g)].map(match => match[0].length)));
+    const inner = content.startsWith('`') || content.endsWith('`') ? ` ${content} ` : content;
+    return fence + inner + fence;
+  }
+  if (/^H[1-6]$/.test(tag)) return `\n${'#'.repeat(Number(tag[1]))} ${content.trim()}\n\n`;
+  if (tag === 'STRONG' || tag === 'B') return `**${content.trim()}**`;
+  if (tag === 'EM' || tag === 'I') return `*${content.trim()}*`;
+  if (tag === 'A' && /^https?:/i.test(node.href)) return `[${content.trim()}](<${node.href}>)`;
+  if (tag === 'LI') {
+    const list = node.parentElement;
+    const marker = list?.tagName === 'OL' ? `${list.start + [...list.children].indexOf(node)}.` : '-';
+    return `${marker} ${content.trim()}\n`;
+  }
+  if (tag === 'BLOCKQUOTE') return `\n${content.trim().split('\n').map(line => '> ' + line).join('\n')}\n\n`;
+  if (['P', 'UL', 'OL'].includes(tag)) return `${content.trimEnd()}\n\n`;
+  return content;
 }
 
 /**
@@ -100,7 +146,7 @@ export function toMarkdown(convos) {
     msgs.forEach(m => {
       const role = m?.role === 'user' ? 'USER' : 'ASSISTANT';
       out.push('## ' + role, '');
-      out.push(typeof m?.text === 'string' ? m.text : '');
+      out.push(m?.markdown || (typeof m?.text === 'string' ? m.text : ''));
       out.push('');
     });
   });
@@ -152,7 +198,7 @@ export function toJSON(convos) {
 export function toContextPackage(convo) {
   if (!convo) return '';
   const msgs = Array.isArray(convo.messages) ? convo.messages : [];
-  const sysPrompt = `You are receiving a conversation context from ChatGPT Enhanced. The conversation had ${msgs.length} messages. Here is the full history:\n\n`;
+  const sysPrompt = `You are receiving a conversation context from ChatGPT Enhanced. This export contains ${msgs.length} messages:\n\n`;
   const history = msgs.map(m => {
     const role = m.role === 'user' ? 'User' : 'Assistant';
     return `${role}: ${m.text}`;
@@ -166,17 +212,15 @@ export function toContextPackage(convo) {
 export function toPdfHtml(convos) {
   if (!Array.isArray(convos)) convos = [convos];
   const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const fmtBody = raw => {
-    let s = esc(raw);
-    const BT = String.fromCharCode(96);
-    s = s.replace(new RegExp(BT+BT+BT+'(\\w*)\\n?([\\s\\S]*?)'+BT+BT+BT, 'g'),
-      (_, lang, code) => `<pre class="cb"><code${lang ? ' class="lang-' + lang + '"' : ''}>${code}</code></pre>`);
-    s = s.replace(new RegExp(BT+'([^'+BT+']+)'+BT, 'g'), '<code class="ic">$1</code>');
-    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/\*(.+?)\*/g, '<em>$1</em>');
-    s = s.replace(/\n/g, '<br>');
-    return s;
-  };
+  const fmtBody = raw => esc(raw).split(/(`{3,}[^\n]*\n[\s\S]*?\n`{3,})/g).map((part, index) => {
+    if (index % 2) {
+      const code = part.slice(part.indexOf('\n') + 1, part.lastIndexOf('\n'));
+      return `<pre class="cb"><code>${code}</code></pre>`;
+    }
+    return part.replace(/`([^`]+)`/g, '<code class="ic">$1</code>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>');
+  }).join('');
   const date = new Date().toISOString().slice(0, 10);
   const modelName = esc(convos[0]?.model || 'Not reported');
   const totalMsgs = convos.reduce((a, c) => a + (Array.isArray(c?.messages) ? c.messages.length : 0), 0);
@@ -188,7 +232,7 @@ export function toPdfHtml(convos) {
     const hdr = convos.length > 1 ? '<h2 class="ctitle">' + esc(c?.title || 'Untitled') + '</h2>' : '';
     const msgs = msgList.map(m => {
       const isUser = m?.role === 'user';
-      return '<div class="msg ' + (isUser ? 'mu' : 'ma') + '"><div class="role">' + (isUser ? 'USER' : 'ASSISTANT') + '</div><div class="body">' + fmtBody(m?.text) + '</div></div>';
+      return '<div class="msg ' + (isUser ? 'mu' : 'ma') + '"><div class="role">' + (isUser ? 'USER' : 'ASSISTANT') + '</div><div class="body">' + fmtBody(m?.markdown || m?.text) + '</div></div>';
     }).join('');
     return sep + hdr + '<div class="msgs">' + msgs + '</div>';
   }).join('');
@@ -237,9 +281,8 @@ export function downloadBlob(content, filename, mime) {
 /**
  * Open a print dialog with HTML content.
  */
-export function printHtml(html) {
-  const w = window.open('', '_blank', 'width=940,height=720');
-  if (!w) { alert('Pop-up blocked. Allow pop-ups for chatgpt.com, then try again.'); return; }
+export function printHtml(html, w = window.open('', '_blank', 'width=940,height=720')) {
+  if (!w || w.closed) throw new Error('The print window could not open. Allow pop-ups and try again.');
   w.document.open(); w.document.write(html); w.document.close();
   setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 900);
 }

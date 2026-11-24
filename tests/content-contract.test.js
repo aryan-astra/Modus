@@ -162,9 +162,33 @@ it('archives a selected sidebar row through its own native menu', async t => {
   });
   row.append(trigger);
   window.eval(content);
-  const checkbox = await waitFor(() => link.querySelector('input.cgpt-cb'));
+  const checkbox = await waitFor(() => row.querySelector('input.cgpt-cb'));
+  assert.equal(checkbox.getAttribute('aria-label'), 'Select Example');
+  assert.equal(link.contains(checkbox), false);
   checkbox.click();
   const archive = await waitFor(() => [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Archive'));
   archive.click();
   await waitFor(() => !row.isConnected && !document.querySelector('#cgpt-action-bar'));
+});
+
+
+it('keeps the account-specific Explore menu reachable from the top shortcuts', async t => {
+  const { dom, window, listeners } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const native = document.querySelector('button[aria-haspopup="menu"]');
+  native.textContent = 'Explore';
+  const reveal = () => {
+    native.setAttribute('aria-expanded', 'true');
+    native.setAttribute('aria-controls', 'native-explore');
+  };
+  native.addEventListener('keydown', event => { if (event.key === 'Enter') reveal(); });
+  window.eval(content);
+  const proxy = await waitFor(() => document.querySelector('#cgpt-icon-grid button[aria-haspopup="menu"]'));
+  assert.equal(proxy.getAttribute('aria-label'), 'Explore');
+  proxy.click();
+  await waitFor(() => proxy.getAttribute('aria-controls') === 'native-explore');
+  listeners[0]({ compactSidebar: { newValue: false } }, 'local');
+  assert.equal(native.hasAttribute('aria-hidden'), false);
+  assert.equal(document.getElementById('cgpt-icon-grid'), null);
 });

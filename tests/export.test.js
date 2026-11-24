@@ -4,105 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-// Inline the export functions for testing
-function parseApiResponse(data, chatId) {
-  if (!data?.mapping) return null;
-  const map = data.mapping;
-  const path = [];
-  let cur = data.current_node;
-  const seen = new Set();
-  while (cur && map[cur] && !seen.has(cur)) {
-    seen.add(cur);
-    const node = map[cur];
-    const msg = node.message;
-    if (msg?.author && msg?.content) {
-      const role = msg.author.role;
-      const parts = msg.content.parts;
-      const text = Array.isArray(parts)
-        ? parts.map(p => typeof p === 'string' ? p : (p?.text || '')).join('')
-        : (msg.content.text || '');
-      if ((role === 'user' || role === 'assistant') && text.trim()) {
-        path.unshift({ role, text: text.trim(), createTime: msg.create_time });
-      }
-    }
-    cur = node.parent;
-  }
-  return {
-    chatId,
-    title: data.title || 'Untitled',
-    model: data.default_model_slug || 'ChatGPT',
-    exportedAt: new Date().toISOString(),
-    messageCount: path.length,
-    messages: path.map(m => ({ role: m.role, text: m.text })),
-    source: 'API',
-  };
-}
-
-function toMarkdown(convos) {
-  if (!Array.isArray(convos)) convos = [convos];
-  const date = new Date().toISOString().slice(0, 10);
-  const out = [];
-  convos.forEach((c, ci) => {
-    const msgs = Array.isArray(c?.messages) ? c.messages : [];
-    if (ci > 0) out.push('', '---', '');
-    out.push('# ' + (c?.title || 'Untitled'), '');
-    out.push('Model: ' + (c?.model || 'ChatGPT'));
-    out.push('Exported: ' + date);
-    out.push('Source: ChatGPT Enhanced');
-    if (c?.messageCount !== undefined) out.push('Messages: ' + c.messageCount);
-    out.push('');
-    msgs.forEach(m => {
-      const role = m?.role === 'user' ? 'USER' : 'ASSISTANT';
-      out.push('## ' + role, '');
-      out.push(typeof m?.text === 'string' ? m.text : '');
-      out.push('');
-    });
-  });
-  return out.join('\n');
-}
-
-function toPlainText(convos) {
-  if (!Array.isArray(convos)) convos = [convos];
-  const SEP = '-'.repeat(72);
-  const date = new Date().toISOString().slice(0, 10);
-  const out = [];
-  convos.forEach((c, ci) => {
-    const msgs = Array.isArray(c?.messages) ? c.messages : [];
-    if (ci > 0) out.push('', SEP, '');
-    out.push((c?.title || 'UNTITLED').toUpperCase(), '');
-    out.push('Model:    ' + (c?.model || 'ChatGPT'));
-    out.push('Exported: ' + date);
-    out.push('Source:   ChatGPT Enhanced');
-    out.push('', SEP, '');
-    msgs.forEach(m => {
-      out.push('[' + (m?.role === 'user' ? 'USER' : 'ASSISTANT') + ']');
-      out.push(typeof m?.text === 'string' ? m.text : '');
-      out.push('');
-    });
-  });
-  return out.join('\n');
-}
-
-function toJSON(convos) {
-  if (!Array.isArray(convos)) convos = [convos];
-  return JSON.stringify({
-    format: 'chatgpt-enhanced-export',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    conversations: convos,
-  }, null, 2);
-}
-
-function toContextPackage(convo) {
-  if (!convo) return '';
-  const msgs = Array.isArray(convo.messages) ? convo.messages : [];
-  const sysPrompt = `You are receiving a conversation context from ChatGPT Enhanced. The conversation had ${msgs.length} messages. Here is the full history:\n\n`;
-  const history = msgs.map(m => {
-    const role = m.role === 'user' ? 'User' : 'Assistant';
-    return `${role}: ${m.text}`;
-  }).join('\n\n');
-  return sysPrompt + history + `\n\n---\nEnd of conversation "${convo.title || 'Untitled'}". Model: ${convo.model || 'ChatGPT'}`;
-}
+import { parseApiResponse, toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml } from '../src/export.js';
 
 describe('Export Module', () => {
   const sampleConvo = {
@@ -182,6 +84,12 @@ describe('Export Module', () => {
       assert.ok(result);
       assert.equal(result.messages[0].text, 'New format');
     });
+  });
+
+  it('escapes the model and title in printed exports', () => {
+    const pdf = toPdfHtml({ ...sampleConvo, model: '<img>', title: '<script>' });
+    assert.match(pdf, /&lt;img&gt;/);
+    assert.doesNotMatch(pdf, /<img>|<script>/);
   });
 
   describe('toMarkdown', () => {

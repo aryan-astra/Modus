@@ -9,57 +9,21 @@
 //   src/content.js           — this file: orchestrator + feature implementations
 // ===========================================================================
 
-import { queryFirst, queryAll, nodeMatches, extractId, findByText, findByHref, findSidebarRoot } from './compat/selectors.js';
-import { encrypt, decrypt, isEncrypted, b64Encode, b64Decode, hashPin } from './crypto.js';
-import { buildContextSnapshot, formatTokenCount } from './context-data.js';
-import * as ChatLog from './chatlog.js';
+import { queryAll, extractId, findSidebarRoot } from './compat/selectors.js';
+import { encrypt, decrypt, isEncrypted, b64Decode, hashPin } from './crypto.js';
+import { conversationId } from './context-data.js';
+import { renderInspector, positionInspector, closeInspectorDetails, conversationDates } from './inspector.js';
+import { DEFAULT_SETTINGS, loadSettings } from './settings.js';
+import { scanAndLog, clearLog, exportLog } from './chatlog.js';
 import {
-  extractFromDOM, extractFromAPI,
+  extractFromDOM,
   toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
   downloadBlob, printHtml,
 } from './export.js';
 
-const EXTENSION_VERSION = (() => {
-  try { return chrome.runtime?.getManifest?.().version || 'unknown'; }
-  catch { return 'unknown'; }
-})();
-
-console.log(`[CGPT+] Content script loaded (v${EXTENSION_VERSION}) at`, new Date().toLocaleTimeString());
-
-// ---------------------------------------------------------------------------
-// CONFIG
-// ---------------------------------------------------------------------------
-const _apiOrigin = (() => {
-  const host = location.hostname;
-  if (host === 'chatgpt.com' || host.endsWith('.chatgpt.com')) return 'https://chatgpt.com';
-  if (host === 'chat.openai.com' || host.endsWith('.openai.com')) return location.origin;
-  return 'https://chatgpt.com';
-})();
-
-const API = {
-  conversations:    _apiOrigin + '/backend-api/conversations',
-  conversationBase: _apiOrigin + '/backend-api/conversation/',
-  conversationInit: _apiOrigin + '/backend-api/conversation/init',
-  memories:         _apiOrigin + '/backend-api/memories',
-  imagesBootstrap:         _apiOrigin + '/backend-api/images/bootstrap',
-  userSysMsg:             _apiOrigin + '/backend-api/user_system_messages',
-  models:                 _apiOrigin + '/backend-api/models?iim=false&is_gizmo=false&supports_model_picker_upgrade_presets=true',
-  accountCheck:           _apiOrigin + '/backend-api/accounts/check/v4-2023-04-27',
-};
-
 // ---------------------------------------------------------------------------
 // SETTINGS
 // ---------------------------------------------------------------------------
-const DEFAULT_SETTINGS = {
-  lagFix:         true,
-  compactSidebar: true,
-  bulkActions:    true,
-  modelBadge:     true,
-  contextBar:     true,
-  contextWarning: false,
-  dateGroups:     false,
-  alphaMode:      false,
-};
 let _s = { ...DEFAULT_SETTINGS };
 
 // ---------------------------------------------------------------------------
@@ -69,33 +33,11 @@ function isDark() {
   return document.documentElement.classList.contains('dark');
 }
 
-function _fmtReset(iso) {
-  if (!iso) return '';
-  const ms = new Date(iso).getTime() - Date.now();
-  if (ms <= 0) return 'now';
-  const h = Math.floor(ms / 3600000);
-  const m = Math.floor((ms % 3600000) / 60000);
-  if (h < 1)  return 'in ' + m + 'm';
-  if (h < 24) return 'in ' + h + 'h' + (m ? ' ' + m + 'm' : '');
-  if (h < 36) return 'tomorrow';
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
 function _chatIdFromPath() {
-  return location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1] || null;
-}
-
-function _chatIdFromHref(href) {
-  return extractId(href);
+  return conversationId(location.pathname);
 }
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-function _idle(fn, timeout = 2000) {
-  if ('requestIdleCallback' in window) requestIdleCallback(fn, { timeout });
-  else setTimeout(fn, 16);
-}
 
 // Extension context safety
 let _dead = false;
@@ -114,43 +56,14 @@ function _isCtxErr(e) {
   return msg.includes('invalidat') || msg.includes('extension context') || !_extCtxOk();
 }
 
-function _storeGet(keys) {
-  if (!_extCtxOk()) return Promise.resolve({});
-  return new Promise(resolve => {
-    try {
-      chrome.storage.local.get(keys, r => {
-        try { resolve(chrome.runtime.lastError ? {} : r); } catch { resolve({}); }
-      });
-    } catch { _dead = true; resolve({}); }
-  });
-}
-function _storeSet(obj) {
-  if (!_extCtxOk()) return Promise.resolve();
-  return new Promise(resolve => {
-    try { chrome.storage.local.set(obj, resolve); }
-    catch { _dead = true; resolve(); }
-  });
-}
-function _syncGet(defaults) {
-  if (!_extCtxOk()) return Promise.resolve(defaults);
-  return new Promise(resolve => {
-    try {
-      chrome.storage.sync.get(defaults, r => {
-        try { resolve(chrome.runtime.lastError ? defaults : r); } catch { resolve(defaults); }
-      });
-    } catch { _dead = true; resolve(defaults); }
-  });
+async function _storeGet(keys) {
+  if (!_extCtxOk()) return {};
+  return chrome.storage.local.get(keys);
 }
 
-// Header cache
-let _hdrCache = null;
-function getHeaders() {
-  if (_hdrCache) return Promise.resolve(_hdrCache);
-  return _storeGet(['chatgpt_headers']).then(r => {
-    const h = r.chatgpt_headers || {};
-    if (h.authorization) _hdrCache = h;
-    return h;
-  });
+async function _storeSet(values) {
+  if (!_extCtxOk()) throw new Error('Extension context invalidated');
+  await chrome.storage.local.set(values);
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +76,7 @@ let _vShowQ = [];
 let _vTick = false;
 
 function _vFlush() {
+  const observer = _msgObs;
   _vTick = false;
   const hides = _vHideQ.splice(0);
   const shows = _vShowQ.splice(0);
@@ -175,6 +89,7 @@ function _vFlush() {
   });
 
   requestAnimationFrame(() => {
+    if (!observer || observer !== _msgObs) return;
     hides.forEach(el => {
       if (el.dataset.cgptV) return;
       el.style.contentVisibility = 'auto';
@@ -215,7 +130,7 @@ function setupVirtualization() {
 function teardownVirtualization() {
   if (_msgObs) { _msgObs.disconnect(); _msgObs = null; }
   _vHideQ = []; _vShowQ = []; _vTick = false;
-  document.querySelectorAll('[data-cgpt-v]').forEach(el => {
+  document.querySelectorAll('[data-cgpt-v], [data-cgpt-v-obs]').forEach(el => {
     el.style.contentVisibility = '';
     el.style.containIntrinsicBlockSize = '';
     delete el.dataset.cgptV;
@@ -276,10 +191,10 @@ function _resolveChatId(id) {
 function _rememberPendingId() {
   const id = _chatIdFromPath();
   if (!id?.startsWith('WEB:')) return;
-  const link = [...document.querySelectorAll('a[href^="/c/"],a[href^="/uc/"]')]
+  const link = [...queryAll('sidebarLink', _getHistoryNav() ?? document)]
     .find(el => extractId(el.getAttribute('href')) === id);
   const title = (link?.innerText || document.title || '').trim().slice(0, 160);
-  _storeSet({ [PENDING_ID_KEY]: { id, title, at: Date.now() } });
+  _storeSet({ [PENDING_ID_KEY]: { id, title, at: Date.now() } }).catch(() => {});
 }
 
 function _reconcilePendingId() {
@@ -300,7 +215,7 @@ function _reconcilePendingId() {
     const match = candidates.find(item => item.id === currentId && (!expected || item.text === expected || item.text.includes(expected) || expected.includes(item.text)));
     if (!match) return;
     _migrateChatId(pending.id, currentId);
-    _storeSet({ [PENDING_ID_KEY]: null });
+    return _storeSet({ [PENDING_ID_KEY]: null });
   }).catch(() => {});
 }
 
@@ -340,8 +255,8 @@ function injectCheckboxes() {
         border:1.5px solid rgba(107,114,128,.55);border-radius:3px;background:#fff;
         transition:opacity .1s,background .12s,border-color .12s;
         opacity:0 !important;pointer-events:none !important;will-change:opacity;}
-      .cgpt-bulk-item:hover .cgpt-cb{opacity:1 !important;pointer-events:auto !important;}
-      .cgpt-cb:focus{outline:none;box-shadow:none;}
+      .cgpt-bulk-item:hover .cgpt-cb,.cgpt-cb:focus-visible{opacity:1 !important;pointer-events:auto !important;}
+      .cgpt-cb:focus-visible{outline:2px solid #59a9f9;outline-offset:2px;}
       .dark .cgpt-cb{background:#1e1e22;border-color:rgba(255,255,255,.28);}
       .cgpt-cb:checked{background:transparent;border-color:rgba(0,0,0,.7);opacity:1 !important;pointer-events:auto !important;}
       .dark .cgpt-cb:checked{background:transparent;border-color:rgba(255,255,255,.7);}
@@ -352,16 +267,19 @@ function injectCheckboxes() {
     document.head.appendChild(s);
   }
 
-  const links = queryAll('sidebarLink');
+  const links = queryAll('sidebarLink', _getHistoryNav() ?? document);
   if (!links.length) return;
-  let n = 0;
   links.forEach((link, idx) => {
     const rawChatId = extractId(link.getAttribute('href'));
     if (!rawChatId) return;
     const chatId = _resolveChatId(rawChatId) || rawChatId;
     const previousId = link.dataset.cgptId;
-    if (link.dataset.cgptItem && previousId === chatId) return;
-    if (previousId && previousId !== chatId) _migrateChatId(previousId, chatId);
+    if (link.dataset.cgptItem && previousId === chatId) {
+      const checkbox = link.querySelector('.cgpt-cb');
+      if (checkbox) checkbox.dataset.index = idx;
+      return;
+    }
+    _trackPathAlias(previousId, chatId);
     if (link.dataset.cgptItem) {
       link.dataset.cgptId = chatId;
       const existingCb = link.querySelector('.cgpt-cb');
@@ -376,7 +294,7 @@ function injectCheckboxes() {
         existingIcon.classList.toggle('cgpt-is-encrypted', _encryptedIds.has(chatId));
         existingIcon.title = _encryptedIds.has(chatId) ? 'Encrypted' : (_lockedIds.has(chatId) ? 'Hidden' : '');
       }
-      link.style.setProperty('display', _lockedIds.has(chatId) && !_vaultOpen ? 'none' : '', 'important');
+      link.style.setProperty('display', _s.alphaMode && _lockedIds.has(chatId) && !_vaultOpen ? 'none' : '', 'important');
       return;
     }
 
@@ -389,21 +307,24 @@ function injectCheckboxes() {
 
     const cb = document.createElement('input');
     cb.type = 'checkbox'; cb.className = 'cgpt-cb';
+    cb.setAttribute('aria-label', 'Select chat');
     cb.dataset.chatId = chatId; cb.dataset.index = idx;
     cb.checked = _selectedIds.has(chatId);
 
-    cb.addEventListener('click', e => e.stopPropagation());
+    let shiftSelection = false;
+    cb.addEventListener('click', e => { e.stopPropagation(); shiftSelection = e.shiftKey; });
     cb.addEventListener('change', e => {
       e.stopPropagation();
       const currentChatId = cb.dataset.chatId || chatId;
-      if (e.shiftKey && _lastCb && _lastCb !== cb) {
-        const lo = Math.min(+_lastCb.dataset.index, idx);
-        const hi = Math.max(+_lastCb.dataset.index, idx);
+      if (shiftSelection && _lastCb?.isConnected && _lastCb !== cb) {
+        const lo = Math.min(+_lastCb.dataset.index, +cb.dataset.index);
+        const hi = Math.max(+_lastCb.dataset.index, +cb.dataset.index);
         const st = _lastCb.checked;
         document.querySelectorAll('.cgpt-cb').forEach(o => {
           const i = +o.dataset.index;
           if (i >= lo && i <= hi) {
             o.checked = st;
+            o.closest('.cgpt-bulk-item')?.style.setProperty('padding-left', st ? '28px' : '', 'important');
             st ? _selectedIds.add(o.dataset.chatId) : _selectedIds.delete(o.dataset.chatId);
           }
         });
@@ -416,7 +337,7 @@ function injectCheckboxes() {
     });
     link.insertBefore(cb, link.firstChild);
 
-    if (_lockedIds.has(chatId)) {
+    if (_s.alphaMode && _lockedIds.has(chatId)) {
       link.dataset.cgptLocked = '1';
       if (_encryptedIds.has(chatId)) link.dataset.cgptEncrypted = '1';
       if (!_vaultOpen) link.style.setProperty('display', 'none', 'important');
@@ -430,47 +351,7 @@ function injectCheckboxes() {
       if (_encryptedIds.has(chatId)) lkBtn.classList.add('cgpt-is-encrypted');
       link.appendChild(lkBtn);
     }
-    n++;
   });
-  if (n) {
-    console.log(`[CGPT+] ${n} checkboxes injected`);
-    _ensureSidebarHoverHandlers();
-  }
-}
-
-function _ensureSidebarHoverHandlers() {
-  let nav = document.querySelector('nav');
-  if (!nav) {
-    nav = document.querySelector('[role="navigation"]') || document.querySelector('aside') || document.body;
-  }
-  if (nav._cgptHover) return;
-  nav._cgptHover = true;
-
-  const hoverHandler = (e) => {
-    let target = e.target;
-    while (target && target !== nav) {
-      if (target.classList?.contains('cgpt-bulk-item')) {
-        const cb = target.querySelector('.cgpt-cb');
-        if (cb) target.style.setProperty('padding-left', '28px', 'important');
-        return;
-      }
-      target = target.parentElement;
-    }
-  };
-  const outHandler = (e) => {
-    let target = e.target;
-    while (target && target !== nav) {
-      if (target.classList?.contains('cgpt-bulk-item')) {
-        if (target.contains(e.relatedTarget)) return;
-        const cb = target.querySelector('.cgpt-cb');
-        if (cb && !cb.checked) target.style.removeProperty('padding-left');
-        return;
-      }
-      target = target.parentElement;
-    }
-  };
-  nav.addEventListener('mouseover', hoverHandler, { passive: true });
-  nav.addEventListener('mouseout', outHandler, { passive: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -517,11 +398,11 @@ function _renderActionBar() {
     topRow.append(cnt, expBtn);
 
     const btnRow = document.createElement('div');
-    Object.assign(btnRow.style, { display:'flex', gap:'5px' });
-    const lockBtn = _mkBtn('Lock', () => _bulkLock());
+    Object.assign(btnRow.style, { display:'flex', gap:'5px', flexWrap:'wrap' });
+    const lockBtn = _mkBtn('Lock', () => _bulkLock().catch(error => console.error('[Modus] Vault update failed:', error.message)));
     lockBtn.id = 'cgpt-lock-btn';
     btnRow.append(
-      _mkBtn('All',     () => _selectAll()),
+      _mkBtn('All shown', () => _selectAll()),
       _mkBtn('None',    () => _deselectAll()),
       lockBtn,
       _mkBtn('Archive', () => _bulkAction('archive')),
@@ -536,7 +417,8 @@ function _renderActionBar() {
     const danger = b.dataset.danger === '1';
     Object.assign(b.style, { background: danger ? '#c0392b' : btnB, color: danger ? '#fff' : clr, border:`1px solid ${danger ? 'transparent' : bdr}` });
   });
-  document.getElementById('cgpt-count').textContent = `${_selectedIds.size} selected`;
+  const count = document.getElementById('cgpt-count');
+  if (!_bulkRunning) count.textContent = `${_selectedIds.size} selected`;
   const lockBtn = document.getElementById('cgpt-lock-btn');
   if (lockBtn) {
     lockBtn.style.display = _s.alphaMode ? '' : 'none';
@@ -549,107 +431,123 @@ function _renderActionBar() {
 
 function _mkBtn(label, fn, danger = false) {
   const b = document.createElement('button');
-  b.textContent = label; b.className = 'cgpt-ab-btn'; b.dataset.danger = danger ? '1' : '0';
-  Object.assign(b.style, { border:'none', borderRadius:'7px', padding:'5px 10px', fontSize:'12px', fontWeight:'500', cursor:'pointer', flexShrink:'0', fontFamily:'inherit', transition:'opacity .1s' });
+  b.type = 'button'; b.textContent = label; b.className = 'cgpt-ab-btn'; b.dataset.danger = danger ? '1' : '0';
+  Object.assign(b.style, { border:'none', borderRadius:'7px', padding:'5px 6px', fontSize:'12px', fontWeight:'500', cursor:'pointer', flexShrink:'0', fontFamily:'inherit', transition:'opacity .1s' });
   b.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); fn(); });
   b.addEventListener('mouseenter', () => b.style.opacity = '.75', { passive: true });
   b.addEventListener('mouseleave', () => b.style.opacity = '1', { passive: true });
   return b;
 }
 
-// ---------------------------------------------------------------------------
-// BULK API
-// ---------------------------------------------------------------------------
-async function _selectAll() {
-  if (!_selectedIds.size || !_extCtxOk()) return;
-  let h;
-  try { h = await getHeaders(); } catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-  if (!_extCtxOk() || !h.authorization) { alert('Auth not captured yet.\nSend a message in ChatGPT first.'); return; }
-  const cnt = document.getElementById('cgpt-count');
-  const lim = 28; let off = 0, total = Infinity;
-  try {
-    while (off < total) {
-      if (!_extCtxOk()) return;
-      let r;
-      try { r = await fetch(`${API.conversations}?offset=${off}&limit=${lim}`, { headers: h }); }
-      catch (e) { if (_isCtxErr(e)) { _killScript(); return; } throw e; }
-      if (!r.ok) throw new Error(r.status);
-      let d;
-      try { d = await r.json(); }
-      catch (e) { if (_isCtxErr(e)) { _killScript(); return; } throw e; }
-      total = d.total ?? (d.items || d.conversations || []).length;
-      (d.items || d.conversations || []).forEach(x => _selectedIds.add(x.id));
-      off += lim;
-      if (cnt) cnt.textContent = `Fetched ${Math.min(off, total)}/${total}…`;
-      if (off % (lim * 4) === 0 && 'scheduler' in self && scheduler.yield) {
-        try { await scheduler.yield(); } catch (e) { if (_isCtxErr(e)) { _killScript(); return; } throw e; }
-      }
-      try { await sleep(100); } catch (e) { if (_isCtxErr(e)) { _killScript(); return; } throw e; }
-    }
-  } catch (e) {
-    if (!_isCtxErr(e)) alert('Failed to fetch conversations.');
-    else _killScript();
-  }
-  document.querySelectorAll('.cgpt-cb').forEach(cb => { if (_selectedIds.has(cb.dataset.chatId)) cb.checked = true; });
+// Bulk actions use the native controls for chats already visible in the sidebar.
+let _bulkRunning = false;
+
+function _selectAll() {
+  document.querySelectorAll('.cgpt-cb').forEach(cb => {
+    if (!cb.getClientRects().length) return;
+    cb.checked = true;
+    _selectedIds.add(cb.dataset.chatId);
+    cb.closest('.cgpt-bulk-item')?.style.setProperty('padding-left', '28px', 'important');
+  });
   _renderActionBar();
 }
 
 function _deselectAll() {
   _selectedIds.clear();
-  requestAnimationFrame(() => {
-    document.querySelectorAll('.cgpt-cb').forEach(cb => {
-      cb.checked = false;
-      cb.closest('.cgpt-bulk-item')?.style.removeProperty('padding-left');
-    });
-    _renderActionBar();
+  _lastCb = null;
+  document.querySelectorAll('.cgpt-cb').forEach(cb => {
+    cb.checked = false;
+    cb.closest('.cgpt-bulk-item')?.style.removeProperty('padding-left');
+  });
+  _renderActionBar();
+}
+
+function _nativeControl(root, selector, label) {
+  return [...root.querySelectorAll(selector)].find(element => {
+    const name = element.getAttribute('aria-label') || element.textContent;
+    return name?.trim().toLowerCase() === label && element.getClientRects().length;
   });
 }
 
-async function _bulkAction(action) {
-  if (!_selectedIds.size || !_extCtxOk()) return;
+async function _waitForControl(find, timeout = 2500) {
+  const until = Date.now() + timeout;
+  while (_extCtxOk() && Date.now() < until) {
+    const result = find();
+    if (result) return result;
+    await sleep(50);
+  }
+  return null;
+}
+
+function _findChatActions(link) {
+  for (let row = link; row && (row === link || row.querySelectorAll('a[data-cgpt-id]').length === 1); row = row.parentElement) {
+    const trigger = row.querySelector('button[aria-label="Chat actions"], button[data-testid="history-item-options"], button[data-testid*="conversation-options"]');
+    if (trigger) return trigger;
+  }
+  return null;
+}
+
+async function _applyNativeAction(link, action) {
+  const trigger = _findChatActions(link);
+  if (!trigger || !trigger.getClientRects().length || trigger.getAttribute('aria-expanded') === 'true') return false;
+  const id = trigger.getAttribute('aria-controls') || trigger.id.replace(/-trigger$/, '-items');
+  const menuAction = () => {
+    const menu = id ? document.getElementById(id) : null;
+    const root = menu || (trigger.getAttribute('aria-expanded') === 'true'
+      ? document.querySelector('[role="menu"][aria-label="Chat actions"]') : null);
+    if (!root) return null;
+    return _nativeControl(root, '[role="menuitem"], button, a', action);
+  };
+  if (menuAction()) return false;
+  trigger.click();
+  if (!menuAction() && trigger.getAttribute('aria-expanded') !== 'true') {
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+  const item = await _waitForControl(menuAction);
+  if (!item) return false;
+  item.click();
   if (action === 'delete') {
-    let ok;
-    try { ok = await _modal({ title:`Delete ${_selectedIds.size} conversation${_selectedIds.size > 1 ? 's' : ''}?`, message:'This cannot be undone.', buttons:[{ label:'Cancel', value:false }, { label:'Delete', danger:true, value:true }] }); }
-    catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-    if (!ok) return;
+    const confirm = await _waitForControl(() =>
+      _nativeControl(document, '[role="dialog"] button, [role="alertdialog"] button, dialog[open] button', 'delete'));
+    if (!confirm) return false;
+    confirm.click();
   }
-  if (!_extCtxOk()) return;
-  let h;
-  try { h = await getHeaders(); } catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-  if (!_extCtxOk() || !h.authorization) { alert('Auth not captured.'); return; }
-  const cnt = document.getElementById('cgpt-count');
+  return Boolean(await _waitForControl(() => !link.isConnected, 4000));
+}
+
+async function _bulkAction(action) {
+  if (!_selectedIds.size || !_extCtxOk() || _bulkRunning) return;
+  _bulkRunning = true;
   const ids = [..._selectedIds];
-  const body = action === 'delete' ? { is_visible: false } : { is_archived: true };
-  const verb = action === 'delete' ? 'Deleting' : 'Archiving';
-  let done = 0;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
-    if (cnt) cnt.textContent = `${verb} ${i + 1}/${ids.length}…`;
-    let ok = false, backoff = 300;
-    for (let t = 0; t < 3 && !ok; t++) {
-      try {
-        let r;
-        try { r = await fetch(`${API.conversationBase}${id}`, { method:'PATCH', headers:{ ...h, 'Content-Type':'application/json' }, body:JSON.stringify(body) }); }
-        catch (e) { if (_isCtxErr(e)) { _killScript(); return; } break; }
-        if (r.ok || r.status === 202) ok = true;
-        else if (r.status === 429) {
-          backoff *= 2;
-          try { await sleep(backoff + Math.random() * 200); } catch (e) { if (_isCtxErr(e)) { _killScript(); return; } }
-        }
-        else break;
-      } catch (e) {
-        if (_isCtxErr(e)) { _killScript(); return; }
-        break;
-      }
+  try {
+    if (action === 'delete') {
+      const ok = await _modal({
+        title: `Delete ${ids.length} conversation${ids.length === 1 ? '' : 's'}?`,
+        message: 'ChatGPT permanently deletes these conversations.',
+        buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', danger: true, value: true }],
+      });
+      if (!ok) return;
     }
-    if (ok) { done++; _selectedIds.delete(id); }
-    if (i % 10 === 9 && 'scheduler' in self && scheduler.yield) {
-      try { await scheduler.yield(); } catch (e) { if (_isCtxErr(e)) { _killScript(); return; } }
+    let done = 0;
+    for (const [index, id] of ids.entries()) {
+      const count = document.getElementById('cgpt-count');
+      if (count) count.textContent = `${action === 'delete' ? 'Deleting' : 'Archiving'} ${index + 1}/${ids.length}…`;
+      const link = _findChatLink(id);
+      if (!link || !await _applyNativeAction(link, action)) break;
+      _selectedIds.delete(id);
+      done++;
     }
-    try { await sleep(200); } catch (e) { if (_isCtxErr(e)) { _killScript(); return; } }
+    if (done < ids.length) {
+      await _modal({
+        title: `${done} of ${ids.length} chats ${action === 'delete' ? 'deleted' : 'archived'}`,
+        message: 'Check the remaining chats in the sidebar before trying again.',
+        buttons: [{ label: 'Close', value: true }],
+      });
+    }
+  } finally {
+    _bulkRunning = false;
+    _renderActionBar();
   }
-  if (cnt) cnt.textContent = `Done (${done}/${ids.length}). Reloading…`;
-  setTimeout(() => location.reload(), 1200);
 }
 
 // ---------------------------------------------------------------------------
@@ -661,967 +559,179 @@ function _modal({ title, message, buttons }) {
     const overlay = document.createElement('div');
     Object.assign(overlay.style, { position:'fixed', inset:'0', background:'rgba(0,0,0,.55)', zIndex:'1000000', display:'flex', alignItems:'center', justifyContent:'center', fontFamily:'inherit' });
     const box = document.createElement('div');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', title);
+    box.setAttribute('aria-modal', 'true');
     Object.assign(box.style, { background: dark ? '#2a2a2a' : '#fff', color: dark ? '#ececec' : '#111', borderRadius:'14px', padding:'24px 28px 20px', width:'min(380px,90vw)', boxShadow:'0 16px 48px rgba(0,0,0,.45)', display:'flex', flexDirection:'column', gap:'12px' });
     const t = document.createElement('div'); t.textContent = title; Object.assign(t.style, { fontWeight:'700', fontSize:'16px' });
     const m = document.createElement('div'); m.textContent = message; Object.assign(m.style, { fontSize:'14px', opacity:'.7', marginBottom:'4px' });
     const row = document.createElement('div'); Object.assign(row.style, { display:'flex', gap:'8px', justifyContent:'flex-end' });
+    const previousFocus = document.activeElement;
+    const close = value => {
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+      previousFocus?.focus();
+      resolve(value);
+    };
+    const onKey = event => {
+      if (event.key === 'Escape') close(null);
+    };
     buttons.forEach(({ label, value, danger }) => {
       const b = document.createElement('button'); b.textContent = label;
       Object.assign(b.style, { background: danger ? '#c0392b' : (dark ? '#3a3b45' : '#f0f0f0'), color: danger ? '#fff' : (dark ? '#ececec' : '#111'), border:'none', borderRadius:'8px', padding:'8px 18px', fontSize:'14px', fontWeight:'600', cursor:'pointer', fontFamily:'inherit' });
-      b.onclick = () => { overlay.remove(); resolve(value); };
+      b.onclick = () => close(value);
       row.appendChild(b);
     });
-    overlay.addEventListener('click', e => { if (e.target === overlay) { overlay.remove(); resolve(null); } });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') { overlay.remove(); resolve(null); } }, { once: true });
+    overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
+    document.addEventListener('keydown', onKey);
     box.append(t, m, row); overlay.appendChild(box); document.body.appendChild(overlay);
-    setTimeout(() => row.lastElementChild?.focus(), 10);
+    setTimeout(() => row.firstElementChild?.focus(), 10);
   });
 }
 
 // ---------------------------------------------------------------------------
 // FEATURE 3 — Compact Sidebar
 // ---------------------------------------------------------------------------
-let _cgptGridRetried = false;
-let _cgptGridRetryCount = 0;
-let _compactAnchor = null;
-let _vaultAnchor = null;
-function setupCompactSidebar() {
-  document.getElementById('cgpt-icon-grid')?.remove();
-  document.documentElement.removeAttribute('data-cgpt-compact');
-  document.querySelectorAll('[data-cgpt-grid-hidden],[data-cgpt-container-hidden]').forEach(el => {
-    el.style.removeProperty('display');
-    delete el.dataset.cgptGridHidden;
-    delete el.dataset.cgptContainerHidden;
-  });
-
-  const sidebar = findSidebarRoot();
-  if (!sidebar) return false;
-
-  const isVisible = el => {
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  };
-  const candidates = [...new Set([
-    ...sidebar.querySelectorAll('a,button'),
-    ...document.querySelectorAll('a[href="/images"],a[href*="/plugins"],a[href*="/projects"],a[href*="/codex"],a[href*="/apps"],button[aria-label="Deep research"],[data-octane-navigation-item]'),
-  ])];
-  const visibleCandidates = candidates.filter(isVisible);
-  const newChatA = visibleCandidates.find(el => {
-    const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-    const text = (el.textContent || '').trim().toLowerCase();
-    const item = (el.getAttribute('data-octane-navigation-item') || '').toLowerCase();
-    const href = el.getAttribute('href') || '';
-    return item === 'new_chat' || label === 'new chat' || text === 'new chat' || href === '/';
-  }) || candidates.find(el => {
-    const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-    const text = (el.textContent || '').trim().toLowerCase();
-    const item = (el.getAttribute('data-octane-navigation-item') || '').toLowerCase();
-    const href = el.getAttribute('href') || '';
-    return item === 'new_chat' || label === 'new chat' || text === 'new chat' || href === '/';
-  });
-  if (!newChatA) {
-    if (!_cgptGridRetried) {
-      _cgptGridRetried = true;
-      setTimeout(() => { _cgptGridRetried = false; setupCompactSidebar(); }, 500);
-    }
-    return false;
-  }
-
-  const knownItems = new Set(['images', 'plugins', 'apps', 'projects', 'search', 'codex', 'deep_research']);
-  const hrefItems = /\/(images|apps|projects|search|codex|plugins)(?:[/?#]|$)/i;
-  const seenItems = new Set();
-  const items = candidates.filter(el => {
-    if (el === newChatA) return false;
-    const item = (el.getAttribute('data-octane-navigation-item') || '').toLowerCase();
-    const href = el.getAttribute('href') || '';
-    const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-    const text = (el.textContent || '').trim().toLowerCase();
-    const key = item || label || text || href;
-    if (seenItems.has(key)) return false;
-    if (!(knownItems.has(item) || hrefItems.test(href) || label === 'deep research' || label.includes('search chats'))) return false;
-    seenItems.add(key);
-    return true;
-  }).sort((a, b) => Number(isVisible(b)) - Number(isVisible(a))).map(el => ({
-    native: el,
-    label: (el.getAttribute('aria-label') || el.textContent || 'ChatGPT tool').trim(),
-    icon: el.querySelector('svg') || el.querySelector('img'),
-  }));
-
-  if (!items.length) {
-    if (!_cgptGridRetried) {
-      _cgptGridRetried = true;
-      setTimeout(() => { _cgptGridRetried = false; setupCompactSidebar(); }, 500);
-    }
-    return false;
-  }
-
-  const dark = isDark();
-  const iconClr = dark ? '#c9cdd4' : '#4b5563';
-  const hoverBg = dark ? 'rgba(255,255,255,.09)' : 'rgba(0,0,0,.07)';
-  const actBg = dark ? 'rgba(255,255,255,.16)' : 'rgba(0,0,0,.12)';
-  const tipBg = dark ? '#1e1e22' : '#fff';
-  const tipClr = dark ? '#e5e7eb' : '#111827';
-  const tipBdr = dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.10)';
-  let s = document.getElementById('cgpt-compact-css');
-  if (!s) { s = document.createElement('style'); s.id = 'cgpt-compact-css'; document.head.appendChild(s); }
-  s.textContent = `
-     #cgpt-icon-grid{position:static;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:4px;padding:2px 0;width:100%;box-sizing:border-box;pointer-events:auto;flex-wrap:wrap}
-
-    html[data-cgpt-compact="1"] a[href="/images"],html[data-cgpt-compact="1"] a[href*="/plugins"],html[data-cgpt-compact="1"] a[href*="/projects"],html[data-cgpt-compact="1"] a[href*="/codex"],html[data-cgpt-compact="1"] a[href*="/apps"],html[data-cgpt-compact="1"] a[href*="/search"],html[data-cgpt-compact="1"] [data-octane-navigation-item="images"],html[data-cgpt-compact="1"] [data-octane-navigation-item="plugins"],html[data-cgpt-compact="1"] [data-octane-navigation-item="projects"],html[data-cgpt-compact="1"] [data-octane-navigation-item="codex"],html[data-cgpt-compact="1"] [data-octane-navigation-item="deep_research"]{display:none!important}
-    .cgpt-grid-btn{position:relative;display:flex;align-items:center;justify-content:center;
-      width:30px;height:30px;flex-shrink:0;padding:0;border:none;border-radius:7px;
-      background:transparent;cursor:pointer;color:${iconClr};transition:background .12s;outline:none}
-    .cgpt-grid-btn:hover{background:${hoverBg}}.cgpt-grid-btn:active{background:${actBg}}
-    .cgpt-grid-btn svg,.cgpt-grid-btn img{width:18px;height:18px;pointer-events:none;flex-shrink:0}
-    .cgpt-grid-btn .cgpt-tip{position:absolute;top:calc(100% + 4px);left:50%;
-      transform:translateX(-50%) translateY(-2px);white-space:nowrap;
-      background:${tipBg};color:${tipClr};border:1px solid ${tipBdr};border-radius:5px;
-      padding:2px 8px;font-size:11px;font-weight:500;pointer-events:none;opacity:0;
-      transition:opacity .12s,transform .12s;z-index:10000;box-shadow:0 3px 10px rgba(0,0,0,.18);font-family:inherit}
-    .cgpt-grid-btn:hover .cgpt-tip{opacity:1;transform:translateX(-50%) translateY(0)}
-    [role="navigation"]{row-gap:0!important;gap:0!important}`;
-
-  const grid = document.createElement('div');
-  grid.id = 'cgpt-icon-grid';
-  items.forEach(({ native, label, icon }) => {
-    const btn = document.createElement('button');
-    btn.className = 'cgpt-grid-btn';
-    btn.type = 'button';
-    btn.setAttribute('aria-label', label);
-    if (icon) {
-      const clone = icon.cloneNode(true);
-      clone.removeAttribute('width');
-      clone.removeAttribute('height');
-      clone.style.cssText = 'width:18px;height:18px;flex-shrink:0';
-      btn.appendChild(clone);
-    } else {
-      const fallback = document.createElement('span');
-      fallback.textContent = (label[0] || '?').toUpperCase();
-      fallback.style.cssText = `font-size:13px;font-weight:700;color:${iconClr}`;
-      btn.appendChild(fallback);
-    }
-    const tip = document.createElement('span');
-    tip.className = 'cgpt-tip';
-    tip.textContent = label;
-    btn.appendChild(tip);
-    btn.addEventListener('click', e => {
-      e.preventDefault();
-      e.stopPropagation();
-      native.click();
-    });
-    grid.appendChild(btn);
-  });
-  _compactAnchor = newChatA;
-  if (items.length >= 4) _cgptGridRetryCount = 0;
-  const panel = _getSidebarPanel();
-  panel.insertBefore(grid, panel.firstChild);
-  document.documentElement.setAttribute('data-cgpt-compact', '1');
-  _positionUi();
-  if (items.length < 4 && !_cgptGridRetried && _cgptGridRetryCount < 8) {
-    _cgptGridRetryCount++;
-    _cgptGridRetried = true;
-    setTimeout(() => { _cgptGridRetried = false; setupCompactSidebar(); }, 1000);
-  }
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// FEATURE 4 — Model Badge (with Radix popover support)
-// ---------------------------------------------------------------------------
-const MODEL_RANK = ['o1-mini','4o-mini','gpt-4o-mini','4o','gpt-4o','chatgpt-4o','5.2','o1','o3-mini','o3','o3-pro','5','gpt-5','o4','o4-mini'];
-let _maxRank = -1;
-let _modelBtnObs = null;
-let _bannerObs = null;
-let _ctxModel = '';
-let _ctxModelTitle = '';
-let _modelAnchor = null;
-let _uiPositionBound = false;
-
-function _getUiLayer() {
-  let layer = document.getElementById('cgpt-ui-layer');
-  if (!layer) {
-    layer = document.createElement('div');
-    layer.id = 'cgpt-ui-layer';
-    Object.assign(layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '100000' });
-    (document.documentElement || document.body).appendChild(layer);
-  }
-  if (!_uiPositionBound) {
-    _uiPositionBound = true;
-    window.addEventListener('resize', _positionUi, { passive: true });
-    window.addEventListener('scroll', _positionUi, { passive: true, capture: true });
-  }
-  return layer;
-}
+const compactItems = new Set(['images', 'plugins', 'apps', 'codex', 'deep_research', 'library', 'scheduled']);
+let compactSources = [];
 
 function _getHistoryNav() {
-  return document.querySelector('nav[aria-label="Chat history"]') || findSidebarRoot();
+  return document.querySelector('[aria-label="Chat history"]') || findSidebarRoot();
 }
 
-function _findNewChatElement() {
+function _findNewChatElement(nav = _getHistoryNav()) {
+  return [...(nav?.querySelectorAll('a, button') || [])].find(element =>
+    element.matches('[data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]') ||
+    (element.getAttribute('aria-label') || element.textContent).trim().toLowerCase() === 'new chat');
+}
+
+function _sidebarRow(element) {
+  return element.closest('li') || element;
+}
+
+function _clearCompactSidebar() {
+  document.getElementById('cgpt-icon-grid')?.remove();
+  compactSources.forEach(({ row }) => delete row.dataset.cgptGridHidden);
+  compactSources = [];
+}
+
+function setupCompactSidebar() {
   const nav = _getHistoryNav();
-  if (!nav) return null;
-  const candidates = [...nav.querySelectorAll('a,button')];
-  const match = el => {
-    const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-    const text = (el.textContent || '').trim().toLowerCase();
-    const item = (el.getAttribute('data-octane-navigation-item') || '').toLowerCase();
-    return item === 'new_chat' || label === 'new chat' || text === 'new chat' || el.getAttribute('href') === '/';
-  };
-  const exact = candidates.find(el => {
-    const label = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-    const text = (el.textContent || '').trim().toLowerCase();
-    const item = (el.getAttribute('data-octane-navigation-item') || '').toLowerCase();
-    return item === 'new_chat' || label === 'new chat' || text === 'new chat' || el.matches('[data-testid="create-new-chat-button"]');
-  });
-  return exact && exact.getBoundingClientRect().width > 0 ? exact : candidates.find(el => match(el) && el.getBoundingClientRect().width > 0) || exact || null;
-}
-
-function _getSidebarPanel() {
-  let panel = document.getElementById('cgpt-sidebar-panel');
-  if (!panel) {
-    panel = document.createElement('section');
-    panel.id = 'cgpt-sidebar-panel';
-    Object.assign(panel.style, {
-      position: 'fixed', display: 'flex', flexDirection: 'column', gap: '6px', boxSizing: 'border-box',
-      padding: '8px', border: '1px solid rgba(107,114,128,.24)', borderRadius: '10px',
-      background: 'rgba(252,252,252,.98)', color: '#111', boxShadow: '0 8px 24px rgba(0,0,0,.12)',
-      pointerEvents: 'auto', zIndex: '100001', overflow: 'visible'
-    });
-    _getUiLayer().appendChild(panel);
+  if (!nav) return;
+  const sources = [];
+  const seen = new Set();
+  for (const native of nav.querySelectorAll('a, button')) {
+    if (native.closest('#cgpt-icon-grid') || (native.hasAttribute('aria-haspopup') && native.getAttribute('aria-haspopup') !== 'false')) continue;
+    const href = native.getAttribute('href') || '';
+    const label = (native.getAttribute('aria-label') || native.textContent).trim();
+    const name = native.getAttribute('data-octane-navigation-item') || href.match(/^\/([a-z_]+)(?:[/?#]|$)/)?.[1] || label.toLowerCase();
+    if (!compactItems.has(name) || seen.has(name)) continue;
+    const row = _sidebarRow(native);
+    if (row !== native && row.querySelectorAll('a, button').length !== 1) continue;
+    if (!native.getClientRects().length && row.dataset.cgptGridHidden !== '1') continue;
+    seen.add(name);
+    sources.push({ native, row, label: label || name.replaceAll('_', ' ') });
   }
-  const dark = isDark();
-  panel.style.borderColor = dark ? 'rgba(255,255,255,.14)' : 'rgba(107,114,128,.24)';
-  panel.style.background = dark ? 'rgba(26,26,30,.98)' : 'rgba(252,252,252,.98)';
-  panel.style.color = dark ? '#ececec' : '#111';
-  panel.style.boxShadow = dark ? '0 8px 24px rgba(0,0,0,.4)' : '0 8px 24px rgba(0,0,0,.12)';
-  return panel;
-}
 
-function _ensureSidebarSpacer(anchor, height) {
-  const nav = _getHistoryNav();
-  if (!nav || !anchor) return;
-  nav.style.setProperty('--cgpt-sidebar-panel-height', `${Math.max(0, height)}px`);
-}
-
-function _positionSidebarPanel() {
-  const nav = _getHistoryNav();
-  const anchor = _findNewChatElement();
-  const panel = document.getElementById('cgpt-sidebar-panel');
   const grid = document.getElementById('cgpt-icon-grid');
-  const inspector = document.getElementById('cgpt-sidebar-inspector');
-  const spacer = document.getElementById('cgpt-sidebar-spacer');
-  if (!nav || !anchor || !panel) {
-    if (panel) panel.style.display = 'none';
-    if (grid) grid.style.display = 'none';
-    if (inspector) inspector.style.display = 'none';
-    return;
+  if (grid?.isConnected && sources.length === compactSources.length &&
+      sources.every(({ native }, index) => native === compactSources[index].native)) return;
+  _clearCompactSidebar();
+  const first = sources[0]?.row;
+  if (!first) return;
+
+  // Keep the control in the sidebar's scroll flow. If the source is a list
+  // item, the replacement belongs in that same list.
+  const group = document.createElement(first.matches('li') ? 'li' : 'div');
+  group.id = 'cgpt-icon-grid';
+  group.setAttribute('aria-label', 'ChatGPT shortcuts');
+  for (const { native, label } of sources) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'cgpt-grid-btn';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    const icon = native.querySelector('svg, img');
+    if (icon) {
+      const copy = icon.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.setAttribute('aria-hidden', 'true');
+      button.append(copy);
+    } else button.textContent = label[0]?.toUpperCase();
+    button.addEventListener('click', () => { if (native.isConnected) native.click(); });
+    group.append(button);
   }
-  const rect = nav.getBoundingClientRect();
-  if (rect.width < 180) {
-    panel.style.display = 'none';
-    if (spacer) spacer.style.height = '0px';
-    const hiddenTarget = nav.querySelector('a[href*="/library"],a[href*="/scheduled"]');
-    hiddenTarget?.style.removeProperty('margin-top');
-    return;
-  }
-  panel.style.display = 'flex';
-  const width = Math.max(200, Math.min(248, rect.width - 16));
-  const anchorRect = anchor.getBoundingClientRect();
-  const top = Math.max(rect.top + 56, anchorRect.bottom + 8);
-  panel.style.width = `${width}px`;
-  panel.style.left = `${Math.max(4, rect.left + 8)}px`;
-  panel.style.top = `${top}px`;
-  const panelRect = panel.getBoundingClientRect();
-  const contentHeight = panelRect.height || [...panel.children].reduce((sum, child) => sum + child.getBoundingClientRect().height, 0) + Math.max(0, panel.children.length - 1) * 6 + 16;
-  _ensureSidebarSpacer(anchor, contentHeight + 8);
-  const firstNative = nav.querySelector('a[href*="/library"],a[href*="/scheduled"]');
-  if (firstNative) {
-    firstNative.style.removeProperty('margin-top');
-    const baseTop = firstNative.getBoundingClientRect().top;
-    const offset = Math.max(0, panelRect.bottom - baseTop + 8);
-    firstNative.style.setProperty('margin-top', `${offset}px`, 'important');
-  }
-}
-
-function _getTopInspector() {
-  let top = document.getElementById('cgpt-top-inspector');
-  if (!top) {
-    top = document.createElement('section');
-    top.id = 'cgpt-top-inspector';
-    Object.assign(top.style, { position: 'fixed', display: 'flex', alignItems: 'stretch', gap: '6px', height: '36px', boxSizing: 'border-box', pointerEvents: 'none', zIndex: '100002' });
-    _getUiLayer().appendChild(top);
-  }
-  return top;
-}
-
-function _positionTopInspector() {
-  const header = document.querySelector('header');
-  const top = document.getElementById('cgpt-top-inspector');
-  if (!header || !top) return;
-  const headerRect = header.getBoundingClientRect();
-  const controls = [...header.querySelectorAll('button,a,[role="button"]')]
-    .map(el => ({ el, rect: el.getBoundingClientRect() }))
-    .filter(item => item.rect.width > 0 && item.rect.top < headerRect.bottom + 2);
-  const rightEdge = controls.length ? Math.min(...controls.map(item => item.rect.left)) - 10 : headerRect.right - 10;
-  const available = Math.max(0, rightEdge - headerRect.left - 12);
-  const hasContent = [...top.children].some(child => getComputedStyle(child).display !== 'none');
-  if (!hasContent || available < 220 || headerRect.width < 520) {
-    top.style.display = 'none';
-    return;
-  }
-  const width = Math.min(430, Math.max(260, available));
-  top.style.display = 'flex';
-  top.style.width = `${width}px`;
-  top.style.left = `${Math.max(headerRect.left + 8, rightEdge - width)}px`;
-  top.style.top = `${headerRect.top + 8}px`;
-}
-
-function _positionVaultHeader() {
-  const header = document.getElementById('cgpt-vault-hdr');
-  const anchor = _vaultAnchor || document.querySelector('nav[aria-label="Chat history"]') || findSidebarRoot();
-  if (!header || !anchor) return;
-  const rect = anchor.getBoundingClientRect();
-  if (!rect.width || !rect.height) {
-    header.style.display = 'none';
-    const hiddenChat = _findNewChatElement()?.closest('ul')?.parentElement;
-    hiddenChat?.style.removeProperty('margin-top');
-    return;
-  }
-  const height = header.offsetHeight || 44;
-  const newChat = _findNewChatElement();
-  const newChatSection = newChat?.closest('ul')?.parentElement;
-  if (newChatSection) newChatSection.style.setProperty('margin-top', `${height}px`, 'important');
-  header.style.display = 'flex';
-  header.style.width = `${Math.max(200, Math.min(248, rect.width - 16))}px`;
-  header.style.left = `${Math.max(4, rect.left + 8)}px`;
-  header.style.top = `${Math.max(4, rect.top + 52)}px`;
-}
-
-function _positionCompactGrid() {
-  _positionSidebarPanel();
-}
-
-function _positionUi() {
-  _positionVaultHeader();
-  _positionCompactGrid();
-  _positionTopInspector();
-  _positionContextDetails();
-  _positionContextWarning();
-}
-
-function _modelRank(n) {
-  const s = (n || '').toLowerCase();
-  let best = -1;
-  MODEL_RANK.forEach((m, i) => { if (s.includes(m)) best = i; });
-  return best;
-}
-
-function _badgeTheme(down) {
-  const dark = isDark();
-  return down
-    ? { border:'1px solid rgba(234,88,12,.55)', background: dark ? '#3b1a08' : '#fff7ed', color: dark ? '#fdba74' : '#9a3412' }
-    : { border: dark ? '1px solid rgba(255,255,255,.14)' : '1px solid rgba(0,0,0,.12)', background: dark ? 'rgba(255,255,255,.07)' : 'rgba(0,0,0,.05)', color: dark ? '#ececec' : '#111' };
-}
-
-function _buildBadge(btn) {
-  document.getElementById('cgpt-model-badge')?.remove();
-  _modelAnchor = btn;
-  const th = _badgeTheme(false);
-  const b = document.createElement('div'); b.id = 'cgpt-model-badge';
-  Object.assign(b.style, { position:'static', display:'flex', alignItems:'center', gap:'7px', flex:'0 0 auto', minWidth:'122px', maxWidth:'190px', minHeight:'34px', padding:'6px 10px', borderRadius:'8px', border:th.border, background:th.background, color:th.color, fontSize:'12px', fontWeight:'600', fontFamily:'inherit', cursor:'default', userSelect:'none', pointerEvents:'auto', flexShrink:'0', boxSizing:'border-box' });
-  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
-  svg.setAttribute('width','14'); svg.setAttribute('height','14'); svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('fill','none'); svg.setAttribute('stroke','currentColor'); svg.setAttribute('stroke-width','2'); svg.setAttribute('stroke-linecap','round'); svg.setAttribute('stroke-linejoin','round');
-  svg.innerHTML = `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/>`;
-  const modelLabel = document.createElement('span');
-  modelLabel.textContent = 'MODEL';
-  Object.assign(modelLabel.style, { fontSize: '9px', letterSpacing: '.06em', opacity: '.55', fontWeight: '600' });
-  const lbl = document.createElement('span'); lbl.id = 'cgpt-badge-label';
-  b.append(modelLabel, svg, lbl);
-  _getTopInspector().appendChild(b);
-  _positionUi();
-  return b;
-}
-
-function _readModel() {
-  const name = _ctxModelTitle || _ctxModel;
-  const lbl = document.getElementById('cgpt-badge-label');
-  if (lbl) lbl.textContent = name || 'Loading model from API…';
-  const b = document.getElementById('cgpt-model-badge');
-  if (!b) return;
-  const rank = _modelRank(name);
-  if (rank > _maxRank) _maxRank = rank;
-  const down = rank !== -1 && _maxRank !== -1 && rank < _maxRank;
-  const th = _badgeTheme(down);
-  b.style.border = th.border;
-  b.style.background = th.background;
-  b.style.color = th.color;
-  b.title = name ? `Model from conversation API: ${_ctxModel}` : 'Waiting for conversation API';
-}
-
-function _rebuildBadge(btn) {
-  _buildBadge(btn);
-  _readModel(btn);
-  if (_s.contextBar || _s.contextWarning) _renderCtxBar();
-  _positionUi();
-}
-
-function setupModelBadge(force = false) {
-  const btn = queryFirst('modelBtn');
-  if (!btn) return;
-  _modelAnchor = btn;
-  if (force || !document.getElementById('cgpt-model-badge')) _rebuildBadge(btn);
-  else _readModel(btn);
-  _positionUi();
-
-  if (_modelBtnObs) _modelBtnObs.disconnect();
-  _modelBtnObs = new MutationObserver(() => _readModel(btn));
-  _modelBtnObs.observe(btn, { attributes: true, attributeFilter: ['aria-label', 'aria-expanded'], subtree: true, childList: true });
-
-  const bannerEl = btn.closest('header') || btn.parentElement;
-  if (bannerEl) {
-    if (_bannerObs) _bannerObs.disconnect();
-    _bannerObs = new MutationObserver(() => {
-      const current = queryFirst('modelBtn');
-      if (current && current !== btn) {
-        _rebuildBadge(current);
-        return;
-      }
-      if (!document.getElementById('cgpt-model-badge')) {
-        requestAnimationFrame(() => {
-          const next = queryFirst('modelBtn');
-          if (next) _rebuildBadge(next);
-        });
-      }
-    });
-    _bannerObs.observe(bannerEl, { childList: true, subtree: true });
-  }
-}
-
-// ---------------------------------------------------------------------------
-// FEATURE 7 — Context Bar
-// ---------------------------------------------------------------------------
-let _ctxWin = null;
-let _ctxToks = null;
-let _ctxFiles = 0;
-let _limitsProgress = {};
-let _blockedFeatures = new Set();
-let _memoriesEnabled = null;
-let _memoriesCount = 0;
-let _imagesCount = -1;
-let _customInstrOn = null;
-let _ctxSnapshot = buildContextSnapshot();
-let _apiConversation = null;
-let _apiModels = null;
-let _apiInit = null;
-let _apiAccount = null;
-let _apiImages = null;
-let _apiMemories = null;
-let _apiUserSysMsg = null;
-let _ctxRefreshObs = null;
-let _ctxRefreshTimer = 0;
-let _lastCtxFetch = 0;
-let _lastModelsFetch = 0;
-let _lastAccountFetch = 0;
-let _watchdogTimer = 0;
-let _cgptFetchHooked = false;
-let _sseTick = 0;
-let _cgptSendHooked = false;
-let _cgptSendInProgress = false;
-
-function _rebuildContextSnapshot() {
-  _ctxSnapshot = buildContextSnapshot({
-    conversation: _apiConversation || {},
-    models: _apiModels || {},
-    init: _apiInit || {},
-    account: _apiAccount || {},
-    images: _apiImages || {},
-  });
-  _ctxToks = _ctxSnapshot.context.usedTokens;
-  _ctxWin = _ctxSnapshot.context.totalTokens;
-  _ctxFiles = _ctxSnapshot.context.fileCount;
-  _ctxModel = _ctxSnapshot.model.slug || '';
-  _ctxModelTitle = _ctxSnapshot.model.title || '';
-  _limitsProgress = Object.fromEntries(_ctxSnapshot.limits.map(item => [item.feature, { remaining: item.remaining, resetAfter: item.resetAfter }]));
-  _blockedFeatures = new Set(_ctxSnapshot.blockedFeatures);
-  if (_memoriesEnabled === null && _apiMemories && typeof _apiMemories.memory_enabled === 'boolean') _memoriesEnabled = _apiMemories.memory_enabled;
-  if (_memoriesCount === 0 && Array.isArray(_apiMemories?.memories)) _memoriesCount = _apiMemories.memories.length;
-  if (_imagesCount < 0 && Number.isFinite(_apiImages?.images_count)) _imagesCount = _apiImages.images_count;
-  if (_customInstrOn === null && _apiUserSysMsg && typeof _apiUserSysMsg.enabled === 'boolean') _customInstrOn = _apiUserSysMsg.enabled;
-  const label = document.getElementById('cgpt-badge-label');
-  if (label) label.textContent = _ctxModelTitle || 'Model unavailable';
-  _renderCtxBar(true);
-  _renderContextDetails();
-}
-
-async function _fetchApiJson(url, headers) {
-  try {
-    const response = await fetch(url, Object.keys(headers || {}).length ? { headers } : undefined);
-    if (!response.ok) return null;
-    return await response.json();
-  } catch (error) {
-    if (_isCtxErr(error)) _killScript();
-    return null;
-  }
-}
-
-async function _fetchModelsMetadata(force = false) {
-  if (!_extCtxOk() || (!force && Date.now() - _lastModelsFetch < 300000)) return;
-  _lastModelsFetch = Date.now();
-  const headers = await getHeaders();
-  const data = await _fetchApiJson(API.models, headers);
-  if (data) {
-    _apiModels = data;
-    _rebuildContextSnapshot();
-  }
-}
-
-async function _fetchAccountMetadata(force = false) {
-  if (!_extCtxOk() || (!force && Date.now() - _lastAccountFetch < 300000)) return;
-  _lastAccountFetch = Date.now();
-  const headers = await getHeaders();
-  const tz = -new Date().getTimezoneOffset();
-  const data = await _fetchApiJson(`${API.accountCheck}?timezone_offset_min=${tz}`, headers);
-  if (data) {
-    _apiAccount = data;
-    _rebuildContextSnapshot();
-  }
-}
-
-async function _fetchLimitsProgress() {
-  if (!_extCtxOk()) return;
-  const now = Date.now();
-  if (now - _lastCtxFetch < 60000) return;
-  _lastCtxFetch = now;
-  try {
-    let h;
-    try { h = await getHeaders(); } catch { return; }
-    if (!_extCtxOk()) return;
-    const tz = -new Date().getTimezoneOffset();
-    let r;
-    try {
-      r = await fetch(API.conversationInit, {
-        method: 'POST',
-        headers: { ...h, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ gizmo_id: null, requested_default_model: null, conversation_id: null, timezone_offset_min: tz })
-      });
-    } catch { return; }
-    if (!_extCtxOk() || !r.ok) return;
-    let data;
-    try { data = await r.json(); } catch { return; }
-    if (!_extCtxOk()) return;
-    _apiInit = data;
-    _rebuildContextSnapshot();
-  } catch (e) {
-    if (_isCtxErr(e)) _killScript();
-  }
-}
-
-async function _fetchExtendedData() {
-  if (!_extCtxOk()) return;
-  const now = Date.now();
-  if (now - _lastCtxFetch < 300000) return;
-  _lastCtxFetch = now;
-  try {
-    let h;
-    try { h = await getHeaders(); } catch { return; }
-    if (!_extCtxOk()) return;
-    const doFetch = url => fetch(url, Object.keys(h).length ? { headers: h } : undefined)
-      .then(r => r.ok ? r.json() : null).catch(() => null);
-    const [mems, imgs, usm] = await Promise.all([
-      doFetch(API.memories),
-      doFetch(API.imagesBootstrap),
-      doFetch(API.userSysMsg),
-    ]);
-    if (!_extCtxOk()) return;
-    _apiMemories = mems;
-    _apiImages = imgs;
-    _apiUserSysMsg = usm;
-    _rebuildContextSnapshot();
-    await Promise.all([_fetchModelsMetadata(), _fetchAccountMetadata()]);
-  } catch (e) {
-    if (_isCtxErr(e)) _killScript();
-  }
-}
-
-let _ctxRenderRaf = 0;
-function _getOrCreateCtxBar() {
-  if (!_s.contextBar) return null;
-  let bar = document.getElementById('cgpt-ctx-bar');
-  if (bar) return bar;
-  bar = document.createElement('button'); bar.id = 'cgpt-ctx-bar'; bar.type = 'button';
-  const dark = isDark();
-  Object.assign(bar.style, { position:'static', display:'flex', flexDirection:'column', alignItems:'stretch', justifyContent:'center', gap:'3px', flex:'1 1 220px', minWidth:'190px', maxWidth:'300px', height:'36px', padding:'4px 9px', borderRadius:'8px', flexShrink:'1', border: dark ? '1px solid rgba(255,255,255,.14)' : '1px solid rgba(0,0,0,.12)', background: dark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.04)', color: dark ? '#ececec' : '#111', fontSize:'10px', fontFamily:'inherit', fontWeight:'500', cursor:'pointer', userSelect:'none', pointerEvents:'auto', textAlign:'left', boxSizing:'border-box' });
-  bar.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap">
-      <span style="font-size:10px;letter-spacing:.06em;opacity:.55">CONTEXT USAGE</span>
-      <span id="cgpt-ctx-pct" style="font-size:11px;font-weight:600;font-variant-numeric:tabular-nums">Waiting for API</span>
-    </div>
-    <div style="width:100%;height:5px;border-radius:3px;background:rgba(128,128,128,.22);overflow:hidden;flex-shrink:0"><div id="cgpt-ctx-fill" style="height:100%;width:0%;border-radius:3px;background:${dark ? 'rgba(255,255,255,.55)' : 'rgba(0,0,0,.4)'};transition:width .3s"></div></div>
-    <span id="cgpt-ctx-source" style="font-size:10px;opacity:.5">Conversation API</span>`;
-  bar.addEventListener('click', _toggleCtxPopover);
-  bar.title = 'Open API-backed context details';
-  _getTopInspector().appendChild(bar);
-  _positionUi();
-  return bar;
-}
-
-function _renderCtxBar(immediate = false) {
-  if (!_s.contextBar) {
-    document.getElementById('cgpt-ctx-bar')?.remove();
-    _positionUi();
-    return;
-  }
-  const bar = _getOrCreateCtxBar();
-  if (!bar) return;
-  if (!immediate && _ctxRenderRaf) return;
-  _ctxRenderRaf = requestAnimationFrame(() => {
-    _ctxRenderRaf = 0;
-    const knownTotal = Number.isFinite(_ctxWin) && _ctxWin > 0;
-    const knownUsed = Number.isFinite(_ctxToks);
-    const pct = knownTotal && knownUsed ? Math.min(100, Math.round((_ctxToks / _ctxWin) * 100)) : 0;
-    const dark = isDark();
-    const fc = pct >= 90 ? '#ef4444' : pct >= 70 ? '#f97316' : dark ? 'rgba(255,255,255,.55)' : 'rgba(0,0,0,.40)';
-    const fill = document.getElementById('cgpt-ctx-fill');
-    const lbl = document.getElementById('cgpt-ctx-pct');
-    const source = document.getElementById('cgpt-ctx-source');
-    if (fill) {
-      fill.style.width = knownTotal ? `${pct}%` : '0%';
-      fill.style.background = fc;
-    }
-    if (lbl) {
-      if (!knownUsed) lbl.textContent = 'Waiting for API';
-      else if (!knownTotal) lbl.textContent = `${formatTokenCount(_ctxToks)} used · limit not reported`;
-      else lbl.textContent = `${formatTokenCount(_ctxToks)} / ${formatTokenCount(_ctxWin)}`;
-    }
-    if (source) source.textContent = knownTotal ? 'Conversation API · prompt/context fields' : 'Conversation API · total not reported';
-    _positionUi();
-  });
-}
-
-function _showCtxWarn() {
-  if (!_s.contextWarning || document.getElementById('cgpt-ctx-warn')) return;
-  const dark = isDark();
-  const warning = document.createElement('div');
-  warning.id = 'cgpt-ctx-warn';
-  Object.assign(warning.style, { position: 'fixed', width: 'min(380px,calc(100vw - 24px))', boxSizing: 'border-box', background: dark ? '#1e1e1e' : '#fff', border: '1px solid #ef4444', borderRadius: '8px', padding: '8px 9px', color: dark ? '#ececec' : '#111', fontSize: '11px', lineHeight: '1.35', display: 'flex', alignItems: 'flex-start', gap: '8px', pointerEvents: 'auto', zIndex: '100003' });
-  const warningText = document.createElement('span');
-  warningText.textContent = 'Context window nearly full — start a new chat to preserve the earliest messages.';
-  warning.appendChild(warningText);
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Dismiss context warning');
-  close.textContent = '×';
-  Object.assign(close.style, { background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: '18px', lineHeight: '1' });
-  close.onclick = () => { warning.remove(); _positionUi(); };
-  warning.appendChild(close);
-  _getUiLayer().appendChild(warning);
-  _positionUi();
-  setTimeout(() => { warning.remove(); _positionUi(); }, 14000);
-}
-
-async function _fetchCtxData(chatId, retries = 5) {
-  if (!chatId || (!_s.contextBar && !_s.contextWarning && !_s.modelBadge) || !_extCtxOk()) return;
-  _lastCtxFetch = Date.now();
-  try {
-    let h;
-    try { h = await getHeaders(); } catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-    if (!_extCtxOk()) return;
-    let r;
-    try { r = await fetch(`${API.conversationBase}${chatId}`, Object.keys(h).length ? { headers: h } : undefined); }
-    catch (e) { if (_isCtxErr(e)) { _killScript(); return; } }
-    if (!_extCtxOk()) return;
-    if (r.status === 401 && retries > 0) {
-      _hdrCache = null;
-      const delay = Object.keys(h).length === 0 ? 1500 : 3000;
-      setTimeout(() => { if (!_dead) _fetchCtxData(chatId, retries - 1); }, delay);
-      return;
-    }
-    if (!r.ok) return;
-    let data;
-    try { data = await r.json(); } catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-    if (!_extCtxOk()) return;
-    _apiConversation = data;
-    _rebuildContextSnapshot();
-    _fetchLimitsProgress();
-    if (_s.contextWarning && Number.isFinite(_ctxWin) && _ctxWin > 0 && Number.isFinite(_ctxToks) && _ctxToks / _ctxWin >= 0.9) _showCtxWarn();
-    _renderCtxBar();
-  } catch (e) {
-    if (_isCtxErr(e)) { _killScript(); return; }
-    _renderCtxBar();
-  }
-}
-
-let _ctxBarRetries = 0;
-function setupContextBar() {
-  if (_s.contextBar) {
-    const banner = queryFirst('banner');
-    if (!banner && _ctxBarRetries < 6) {
-      _ctxBarRetries++;
-      setTimeout(() => { if (!_dead && (_s.contextBar || _s.contextWarning)) setupContextBar(); }, 400);
-      return;
-    }
-    _ctxBarRetries = 0;
-    _getOrCreateCtxBar();
-  }
-  const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1];
-  if (chatId && (_s.contextBar || _s.contextWarning || _s.modelBadge)) {
-    _fetchCtxData(chatId);
-    _setupCtxRefreshObserver();
-  } else {
-    _teardownCtxRefreshObserver();
-    _ctxToks = 0;
-    _renderCtxBar();
-  }
-  _fetchLimitsProgress();
-  _fetchExtendedData();
-  _fetchModelsMetadata();
-  _fetchAccountMetadata();
-}
-
-function teardownContextBar() {
-  document.getElementById('cgpt-ctx-bar')?.remove();
-  document.getElementById('cgpt-ctx-warn')?.remove();
-  document.getElementById('cgpt-ctx-popover')?.remove();
-  _teardownCtxRefreshObserver();
-  _ctxToks = 0; _ctxFiles = 0; _ctxModel = '';
-  _blockedFeatures = new Set();
-  _memoriesEnabled = null; _memoriesCount = 0;
-  _imagesCount = -1; _customInstrOn = null;
-}
-
-function _setupCtxRefreshObserver() {
-  if (_ctxRefreshObs || (!_s.contextBar && !_s.contextWarning && !_s.modelBadge)) return;
-  _ctxRefreshObs = new MutationObserver(() => {
-    clearTimeout(_ctxRefreshTimer);
-    _ctxRefreshTimer = setTimeout(() => {
-      const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1];
-      if (chatId && (_s.contextBar || _s.contextWarning || _s.modelBadge)) {
-        _lastCtxFetch = Date.now();
-        _fetchCtxData(chatId);
-      }
-    }, 1200);
-  });
-
-  _ctxRefreshObs.observe(document.body, { childList: true, subtree: true });
-}
-
-function _teardownCtxRefreshObserver() {
-  clearTimeout(_ctxRefreshTimer);
-  _ctxRefreshObs?.disconnect();
-  _ctxRefreshObs = null;
-}
-
-function _resetLabel(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value < 3600) return `${Math.max(1, Math.round(value / 60))} min`;
-    return `${Math.round(value / 3600)} hr`;
-  }
-  return value ? String(value) : 'Not reported';
-}
-
-function _contextDetailRow(label, value, source) {
-  const row = document.createElement('div');
-  Object.assign(row.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '10px', padding: '6px 0', borderBottom: '1px solid rgba(107,114,128,.14)' });
-  const left = document.createElement('span');
-  left.textContent = label;
-  Object.assign(left.style, { fontSize: '10px', opacity: '.58', flex: '0 0 auto' });
-  const right = document.createElement('span');
-  right.textContent = value;
-  Object.assign(right.style, { fontSize: '11px', fontWeight: '600', textAlign: 'right', overflowWrap: 'anywhere' });
-  const sourceEl = document.createElement('small');
-  sourceEl.textContent = source || '';
-  Object.assign(sourceEl.style, { display: 'block', fontSize: '9px', opacity: '.42', fontWeight: '400', marginTop: '2px' });
-  const valueWrap = document.createElement('span');
-  valueWrap.append(right, sourceEl);
-  row.append(left, valueWrap);
-  return row;
-}
-
-function _renderContextDetails() {
-  const pop = document.getElementById('cgpt-ctx-popover');
-  if (!pop) return;
-  pop.replaceChildren();
-  const dark = isDark();
-  const heading = document.createElement('div');
-  heading.textContent = 'API context details';
-  Object.assign(heading.style, { fontSize: '12px', fontWeight: '700', marginBottom: '4px' });
-  const sub = document.createElement('div');
-  sub.textContent = 'Values are shown only when returned by the network API.';
-  Object.assign(sub.style, { fontSize: '10px', opacity: '.55', lineHeight: '1.35', marginBottom: '6px' });
-  pop.append(heading, sub);
-  const snapshot = _ctxSnapshot;
-  const used = Number.isFinite(snapshot.context.usedTokens) ? `${formatTokenCount(snapshot.context.usedTokens)} tokens` : 'Not reported';
-  const total = Number.isFinite(snapshot.context.totalTokens) ? `${formatTokenCount(snapshot.context.totalTokens)} tokens` : 'Not reported';
-  pop.append(
-    _contextDetailRow('Prompt tokens used', used, snapshot.context.usedSource),
-    _contextDetailRow('Context window', total, snapshot.context.totalSource),
-    _contextDetailRow('Model', snapshot.model.title || 'Not reported', snapshot.model.source),
-    _contextDetailRow('Plan', snapshot.account.plan || 'Not reported', snapshot.account.source),
-    _contextDetailRow('Attachments', String(snapshot.context.fileCount), 'conversation metadata'),
-  );
-  const upload = snapshot.uploads;
-  const uploadValue = upload.available
-    ? `${upload.limit == null ? 'Limit not reported' : `${upload.limit} limit`} · ${upload.remaining == null ? 'remaining not reported' : `${upload.remaining} remaining`}${upload.resetAt ? ` · resets ${upload.resetAt}` : ''}`
-    : 'Not reported by API';
-  pop.append(_contextDetailRow('Daily uploads', uploadValue, upload.source));
-  const limitValues = snapshot.limits.length
-    ? snapshot.limits.map(item => `${item.feature}: ${item.remaining == null ? 'remaining not reported' : `${item.remaining} remaining`}${item.resetAfter == null ? '' : ` · resets in ${_resetLabel(item.resetAfter)}`}`).join('\n')
-    : 'No feature limits reported';
-  pop.append(_contextDetailRow('Feature limits', limitValues, snapshot.limits.length ? 'conversation_init.limits_progress' : 'unavailable'));
-  if (snapshot.blockedFeatures.length) pop.append(_contextDetailRow('Blocked features', snapshot.blockedFeatures.join(', '), 'conversation_init.blocked_features'));
-  const memory = _memoriesEnabled == null ? 'Not reported' : _memoriesEnabled ? `Enabled${_memoriesCount ? ` · ${_memoriesCount} entries` : ''}` : 'Disabled';
-  pop.append(_contextDetailRow('Memory', memory, _apiMemories ? 'memories API' : 'unavailable'));
-  const custom = _customInstrOn == null ? 'Not reported' : _customInstrOn ? 'Enabled' : 'Disabled';
-  pop.append(_contextDetailRow('Custom instructions', custom, _apiUserSysMsg ? 'user_system_messages API' : 'unavailable'));
-  const footer = document.createElement('div');
-  footer.textContent = dark ? 'API fields update when the conversation or account changes.' : 'API fields update when the conversation or account changes.';
-  Object.assign(footer.style, { fontSize: '9px', opacity: '.42', marginTop: '8px', lineHeight: '1.35' });
-  pop.appendChild(footer);
-}
-
-function _positionContextDetails() {
-  const pop = document.getElementById('cgpt-ctx-popover');
-  if (!pop) return;
-  const header = document.querySelector('header');
-  if (!header) return;
-  const headerRect = header.getBoundingClientRect();
-  const controls = [...header.querySelectorAll('button,a,[role="button"]')].map(el => el.getBoundingClientRect()).filter(rect => rect.width > 0);
-  const rightEdge = controls.length ? Math.min(...controls.map(rect => rect.left)) - 10 : headerRect.right - 10;
-  const width = Math.min(430, Math.max(280, rightEdge - headerRect.left - 12));
-  pop.style.position = 'fixed';
-  pop.style.width = `${width}px`;
-  pop.style.left = `${Math.max(headerRect.left + 8, rightEdge - width)}px`;
-  pop.style.top = `${headerRect.bottom + 8}px`;
-  pop.style.right = 'auto';
-}
-
-function _positionContextWarning() {
-  const warning = document.getElementById('cgpt-ctx-warn');
-  if (!warning) return;
-  const header = document.querySelector('header');
-  if (!header) return;
-  const headerRect = header.getBoundingClientRect();
-  const controls = [...header.querySelectorAll('button,a,[role="button"]')].map(el => el.getBoundingClientRect()).filter(rect => rect.width > 0);
-  const rightEdge = controls.length ? Math.min(...controls.map(rect => rect.left)) - 10 : headerRect.right - 10;
-  warning.style.left = `${Math.max(headerRect.left + 8, rightEdge - Math.min(380, rightEdge - headerRect.left - 12))}px`;
-  warning.style.top = `${headerRect.bottom + 8}px`;
-}
-
-function _toggleCtxPopover() {
-  const existing = document.getElementById('cgpt-ctx-popover');
-  if (existing) {
-    existing.remove();
-    document.getElementById('cgpt-ctx-bar')?.setAttribute('aria-expanded', 'false');
-    _positionUi();
-    return;
-  }
-  const bar = document.getElementById('cgpt-ctx-bar');
-  if (!bar) return;
-  const pop = document.createElement('div');
-  pop.id = 'cgpt-ctx-popover';
-  Object.assign(pop.style, { display: 'block', maxHeight: 'min(460px,65vh)', overflowY: 'auto', boxSizing: 'border-box', padding: '10px', borderRadius: '9px', border: '1px solid rgba(107,114,128,.22)', background: isDark() ? '#1e1e22' : '#fff', color: isDark() ? '#ececec' : '#111', boxShadow: isDark() ? '0 12px 32px rgba(0,0,0,.45)' : '0 12px 32px rgba(0,0,0,.18)', pointerEvents: 'auto', zIndex: '100004' });
-  _getUiLayer().appendChild(pop);
-  bar.setAttribute('aria-expanded', 'true');
-  _renderContextDetails();
-  _positionUi();
+  first.before(group);
+  for (const { row } of sources) row.dataset.cgptGridHidden = '1';
+  compactSources = sources;
 }
 
 // ---------------------------------------------------------------------------
 // FEATURE 8 — Date Groups
 // ---------------------------------------------------------------------------
-let _dgSetup = false;
+let dateGroupsScheduled = false;
+const collapsedDates = new Set();
 
-function _bucket(ts) {
-  if (!ts) return 'Older';
-  const msg = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts);
-  if (isNaN(msg.getTime())) return 'Older';
-  const now = new Date();
-  if (msg.toDateString() === now.toDateString()) return 'Today';
-  const yd = new Date(now); yd.setDate(now.getDate() - 1);
-  if (msg.toDateString() === yd.toDateString()) return 'Yesterday';
-  const d7 = new Date(now); d7.setDate(now.getDate() - 7); d7.setHours(0,0,0,0);
-  if (msg >= d7) return 'Last 7 Days';
-  const d30 = new Date(now); d30.setDate(now.getDate() - 30); d30.setHours(0,0,0,0);
-  if (msg >= d30) return 'Last 30 Days';
-  return msg.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+function _bucket(value) {
+  const created = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
+  if (Number.isNaN(created.getTime())) return null;
+  const today = new Date();
+  const start = offset => new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+  if (created >= start(0)) return 'Today';
+  if (created >= start(1)) return 'Yesterday';
+  if (created >= start(6)) return 'Last 7 days';
+  if (created >= start(29)) return 'Last 30 days';
+  return 'Older';
 }
 
-async function setupDateGroups() {
-  if (_dgSetup || !_extCtxOk()) return;
-  _dgSetup = true;
-  let h;
-  try { h = await getHeaders(); }
-  catch (e) { if (_isCtxErr(e)) _killScript(); _dgSetup = false; return; }
-  if (!h?.authorization) { _dgSetup = false; return; }
-
-  const idMap = {};
-  const lim = 100; let off = 0, total = Infinity, pages = 0;
-  while (off < total && pages < 5) {
-    if (!_extCtxOk()) { _dgSetup = false; return; }
-    let res;
-    try { res = await fetch(`${API.conversations}?offset=${off}&limit=${lim}`, { headers: h }); }
-    catch (e) { if (_isCtxErr(e)) _killScript(); _dgSetup = false; return; }
-    if (!res.ok) { _dgSetup = false; return; }
-    let data;
-    try { data = await res.json(); }
-    catch (e) { if (_isCtxErr(e)) _killScript(); _dgSetup = false; return; }
-    total = data.total ?? 0;
-    const items = data.items || data.conversations || [];
-    if (!items.length) break;
-    items.forEach(x => { if (x.id) idMap[x.id] = _bucket(x.update_time || x.create_time); });
-    off += lim; pages++;
-    if (off < total && pages < 5) {
-      if (!_extCtxOk()) { _dgSetup = false; return; }
-      try { await sleep(80); }
-      catch (e) { if (_isCtxErr(e)) _killScript(); _dgSetup = false; return; }
-    }
-  }
-
-  if (!_extCtxOk()) { _dgSetup = false; return; }
-
-  if (!document.getElementById('cgpt-dg-css')) {
-    const s = document.createElement('style'); s.id = 'cgpt-dg-css';
-    s.textContent = `.cgpt-dg-hdr{display:flex;align-items:center;gap:4px;padding:10px 12px 2px;font-size:10.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;opacity:.40;cursor:pointer;user-select:none;background:none;border:none;width:100%;text-align:left;font-family:inherit;color:inherit;box-sizing:border-box}.cgpt-dg-hdr:hover{opacity:.65}.cgpt-dg-arr{font-size:7px;display:inline-block;transition:transform .15s;flex-shrink:0}.cgpt-dg-hdr.cgpt-dg-col .cgpt-dg-arr{transform:rotate(-90deg)}.cgpt-dg-hidden{display:none!important}`;
-    document.head.appendChild(s);
-  }
-
-  const links = [...queryAll('sidebarLink')];
-  if (!links.length) {
-    _dgSetup = false;
-    setTimeout(() => { if (!_dead && _s.dateGroups && !_dgSetup) setupDateGroups(); }, 1200);
-    return;
-  }
-
-  const colState = {};
-  let lastBkt = null;
-  links.forEach(link => {
-    const id = extractId(link.getAttribute('href'));
-    const bkt = (id && idMap[id]) || 'Older';
-    link.dataset.cgptDgBucket = bkt;
-    if (bkt !== lastBkt) {
-      lastBkt = bkt; colState[bkt] = false;
-      const hdr = document.createElement('button');
-      hdr.className = 'cgpt-dg-hdr'; hdr.dataset.cgptDgHdr = bkt;
-      hdr.innerHTML = `<span class="cgpt-dg-arr">&#9660;</span>${bkt}`;
-      hdr.onclick = () => {
-        colState[bkt] = !colState[bkt];
-        hdr.classList.toggle('cgpt-dg-col', colState[bkt]);
-        document.querySelectorAll(`[data-cgpt-dg-bucket="${bkt}"]`)
-          .forEach(l => l.classList.toggle('cgpt-dg-hidden', colState[bkt]));
-      };
-      if (link.parentElement) link.parentElement.insertBefore(hdr, link);
-    }
+function _scheduleDateGroups() {
+  if (dateGroupsScheduled) return;
+  dateGroupsScheduled = true;
+  requestAnimationFrame(() => {
+    dateGroupsScheduled = false;
+    if (_s.dateGroups && _extCtxOk()) setupDateGroups();
   });
+}
+
+function setupDateGroups() {
+  const nav = _getHistoryNav();
+  if (!nav) return;
+  const groups = new Map();
+  for (const link of queryAll('sidebarLink', nav)) {
+    const date = conversationDates.get(extractId(link.getAttribute('href')));
+    const bucket = date ? _bucket(date.time) : null;
+    link.classList.toggle('cgpt-dg-hidden', Boolean(bucket && collapsedDates.has(bucket)));
+    if (!bucket) continue;
+    const row = _sidebarRow(link);
+    if (!groups.has(bucket)) groups.set(bucket, row);
+  }
+
+  for (const heading of nav.querySelectorAll('[data-cgpt-dg-hdr]')) {
+    if (heading.nextElementSibling === groups.get(heading.dataset.cgptDgHdr)) groups.delete(heading.dataset.cgptDgHdr);
+    else heading.remove();
+  }
+  for (const [bucket, row] of groups) {
+    const heading = document.createElement(row.matches('li') ? 'li' : 'div');
+    heading.dataset.cgptDgHdr = bucket;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'cgpt-dg-hdr';
+    button.textContent = bucket;
+    button.setAttribute('aria-expanded', String(!collapsedDates.has(bucket)));
+    button.onclick = () => {
+      if (!collapsedDates.delete(bucket)) collapsedDates.add(bucket);
+      button.setAttribute('aria-expanded', String(!collapsedDates.has(bucket)));
+      setupDateGroups();
+    };
+    heading.append(button);
+    row.before(heading);
+  }
 }
 
 function teardownDateGroups() {
-  _dgSetup = false;
+  collapsedDates.clear();
   document.querySelectorAll('[data-cgpt-dg-hdr]').forEach(el => el.remove());
-  document.querySelectorAll('[data-cgpt-dg-bucket]').forEach(el => {
-    el.classList.remove('cgpt-dg-hidden');
-    delete el.dataset.cgptDgBucket;
-  });
-  document.getElementById('cgpt-dg-css')?.remove();
+  document.querySelectorAll('.cgpt-dg-hidden').forEach(el => el.classList.remove('cgpt-dg-hidden'));
 }
 
 // ---------------------------------------------------------------------------
@@ -1700,11 +810,16 @@ async function _recordVaultMessage(chatId, role, text, element) {
   const id = _vaultMessageId(element, role, text);
   const now = Date.now();
   const existing = records.find(record => record.id === id);
+  const passphrase = _vaultPassphrase;
+  if (!passphrase || !_encryptedIds.has(chatId)) return;
+  if (existing?.cipher && await decrypt(existing.cipher, passphrase) === text) return;
+  const cipher = await encrypt(text, passphrase);
+  if (!_encryptedIds.has(chatId)) return;
   if (existing) {
-    existing.cipher = await encrypt(text, _vaultPassphrase);
+    existing.cipher = cipher;
     existing.updatedAt = now;
   } else {
-    records.push({ id, role, cipher: await encrypt(text, _vaultPassphrase), createdAt: now, updatedAt: now });
+    records.push({ id, role, cipher, createdAt: now, updatedAt: now });
   }
   _vaultRecords.set(chatId, records.slice(-1000));
   await _persistVaultRecords();
@@ -1723,9 +838,11 @@ async function _decryptVaultMessages(chatId) {
 async function _scanVaultMessages(chatId) {
   if (!chatId || !_vaultPassphrase || !_encryptedIds.has(chatId)) return;
   const elements = queryAll('msgBlock');
+  if (chatId !== _chatIdFromPath()) return;
   for (const element of elements) {
     const role = element.getAttribute('data-message-author-role') || element.getAttribute('data-message-role');
     if (role !== 'user' && role !== 'assistant') continue;
+    if (chatId !== _chatIdFromPath()) return;
     await _recordVaultMessage(chatId, role, _vaultMessageText(element), element);
   }
 }
@@ -1735,33 +852,17 @@ function _setupDecryptObserver() {
   const target = document.querySelector('main') || document.body;
   const schedule = () => {
     clearTimeout(_vaultScanTimer);
-    _vaultScanTimer = setTimeout(() => { _scanVaultMessages(_chatIdFromPath()); }, 180);
+    _vaultScanTimer = setTimeout(() => { _scanVaultMessages(_chatIdFromPath()).catch(console.error); }, 180);
   };
   _vaultDecryptObserver = new MutationObserver(schedule);
   _vaultDecryptObserver.observe(target, { childList: true, subtree: true, characterData: true });
-  _scanVaultMessages(_chatIdFromPath());
+  _scanVaultMessages(_chatIdFromPath()).catch(console.error);
 }
 
 function _teardownDecryptObserver() {
   clearTimeout(_vaultScanTimer);
   _vaultDecryptObserver?.disconnect();
   _vaultDecryptObserver = null;
-}
-
-function _setupSendInterceptor() {
-  if (_cgptSendHooked) return;
-  _cgptSendHooked = true;
-  const capture = () => {
-    const chatId = _chatIdFromPath();
-    if (!chatId || !_encryptedIds.has(chatId) || !_vaultPassphrase) return;
-    const composer = queryFirst('composer');
-    const text = (composer?.value || composer?.innerText || composer?.textContent || '').trim();
-    if (text) _recordVaultMessage(chatId, 'user', text, composer);
-  };
-  document.addEventListener('click', capture, true);
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.metaKey) capture();
-  }, true);
 }
 
 function _vaultModeModal(count) {
@@ -1911,6 +1012,9 @@ async function _bulkLock() {
     });
     if (mode === 'encrypt') {
       const activeChatId = _chatIdFromPath();
+      for (const id of selected) {
+        if (_encryptedIds.has(id)) await clearLog(id);
+      }
       if (activeChatId && selected.includes(activeChatId)) await _scanVaultMessages(activeChatId);
     }
   }
@@ -1918,7 +1022,7 @@ async function _bulkLock() {
   catch (e) { if (_isCtxErr(e)) _killScript(); return; }
   if (_encryptedIds.size && _vaultPassphrase) {
     _setupDecryptObserver();
-    _scanVaultMessages(_chatIdFromPath());
+    _scanVaultMessages(_chatIdFromPath()).catch(console.error);
   }
   _renderVaultHeader();
   _renderActionBar();
@@ -1990,46 +1094,29 @@ function _vaultPinModal(mode) {
   });
 }
 
-let _vaultHdrRetry = 0;
 function _renderVaultHeader() {
+  const existing = document.getElementById('cgpt-vault-hdr');
   if (!_s.alphaMode) {
-    document.getElementById('cgpt-vault-hdr')?.remove();
-    _findNewChatElement()?.closest('ul')?.parentElement?.style.removeProperty('margin-top');
+    existing?.closest('[data-cgpt-vault-row]')?.remove();
     return;
   }
   const count = _lockedIds.size;
-  let hdr = document.getElementById('cgpt-vault-hdr');
-  const firstLink = queryFirst('sidebarLink');
-  const navEl = firstLink?.closest('nav') ?? document.querySelector('nav[aria-label="Chat history"]') ?? findSidebarRoot();
-  if (!navEl) {
-    hdr?.remove();
-    if (_vaultHdrRetry < 5) { _vaultHdrRetry++; setTimeout(_renderVaultHeader, 600); }
-    return;
-  }
-  _vaultHdrRetry = 0;
-
+  const anchor = _findNewChatElement();
+  if (!anchor) return;
+  const row = _sidebarRow(anchor);
+  let hdr = existing;
   if (!hdr) {
-    hdr = document.createElement('button'); hdr.id = 'cgpt-vault-hdr';
-    const dark = isDark();
-    Object.assign(hdr.style, {
-       position:'fixed', display:'flex', alignItems:'center', gap:'8px', width:'240px', maxWidth:'calc(100vw - 16px)',
-       minHeight:'44px', padding:'8px 12px', margin:'0', border:'none',
-       borderTop: dark ? '1px solid rgba(255,255,255,.10)' : '1px solid rgba(0,0,0,.10)',
-       background: dark ? '#1e1e22' : '#fcfcfc', cursor:'pointer', fontFamily:'inherit',
-
-      color: dark ? '#c9cdd4' : '#4b5563', fontSize:'12px', fontWeight:'600',
-      textAlign:'left', boxSizing:'border-box', transition:'background .12s',
-      flexShrink:'0', pointerEvents:'auto', zIndex:'100001'
-    });
-    hdr.addEventListener('mouseenter', () => hdr.style.background = isDark() ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.04)');
-    hdr.addEventListener('mouseleave', () => hdr.style.background = isDark() ? '#1e1e22' : '#fcfcfc');
-    hdr.addEventListener('click', _openVault);
-    _vaultAnchor = navEl;
-    _getUiLayer().appendChild(hdr);
-    _positionVaultHeader();
+    hdr = document.createElement('button');
+    hdr.id = 'cgpt-vault-hdr';
+    hdr.type = 'button';
+    hdr.addEventListener('click', () => _openVault().catch(error => console.error('[Modus] Could not open vault:', error.message)));
+    const wrapper = document.createElement(row.matches('li') ? 'li' : 'div');
+    wrapper.dataset.cgptVaultRow = '1';
+    wrapper.appendChild(hdr);
+    row.after(wrapper);
   }
 
-  const lckSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true" style="flex-shrink:0;opacity:.5"><path d="M18 10h-1V7a5 5 0 0 0-10 0v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-6 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-7H9V7a3 3 0 0 1 6 0v3z"/></svg>`;
+  const lckSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" style="flex-shrink:0;opacity:.55"><path d="M18 10h-1V7a5 5 0 0 0-10 0v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-6 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-7H9V7a3 3 0 0 1 6 0v3z"/></svg>`;
   const encCount = _encryptedIds.size;
   const hideCount = count - encCount;
   const detailParts = [];
@@ -2038,7 +1125,9 @@ function _renderVaultHeader() {
   const statusTxt = count === 0
     ? 'select chats to lock them'
     : (_vaultOpen ? 'open — click to lock' : (detailParts.join(' · ') + ' — click to unlock'));
-  hdr.innerHTML = `${lckSvg}<span style="flex:1">Hidden Chats${count ? ' · '+count : ''}</span><span style="font-size:10px;opacity:.35;font-weight:400">${statusTxt}</span>`;
+  if (hdr.title === statusTxt) return;
+  hdr.innerHTML = `${lckSvg}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Hidden Chats${count ? ' · ' + count : ''}</span>`;
+  hdr.title = statusTxt;
 }
 
 async function _openVault() {
@@ -2054,7 +1143,7 @@ async function _openVault() {
   _vaultOpen = true;
   document.querySelectorAll('[data-cgpt-locked="1"]').forEach(l => l.style.removeProperty('display'));
   _setupDecryptObserver();
-  await _scanVaultMessages(_chatIdFromPath());
+  await _scanVaultMessages(_chatIdFromPath()).catch(console.error);
   _renderVaultHeader();
   clearTimeout(_vaultTimer);
   _vaultTimer = setTimeout(_closeVault, 3 * 60 * 1000);
@@ -2076,8 +1165,9 @@ async function setupVault() {
   _lockedIds = new Set(data.cgpt_locked_ids || []);
   _encryptedIds = new Set(data.cgpt_encrypted_ids || []);
   _ensureLockCss();
+  if (!_s.alphaMode) return;
   if (_lockedIds.size) {
-    queryAll('sidebarLink').forEach(link => {
+    queryAll('sidebarLink', _getHistoryNav() ?? document).forEach(link => {
       const rawId = extractId(link.getAttribute('href'));
       if (!rawId) return;
       const id = _resolveChatId(rawId) || rawId;
@@ -2091,7 +1181,7 @@ async function setupVault() {
   _renderVaultHeader();
   if (_vaultPassphrase && _encryptedIds.size) {
     _setupDecryptObserver();
-    _scanVaultMessages(_chatIdFromPath());
+    _scanVaultMessages(_chatIdFromPath()).catch(console.error);
   }
 }
 
@@ -2113,14 +1203,14 @@ function _showExportModal() {
     { id:'txt', label:'Plain Text (.txt)', desc:'Clean transcript, universally readable' },
     { id:'pdf', label:'PDF',               desc:'Whitepaper layout via print dialog' },
     { id:'json',label:'JSON (.json)',      desc:'Structured data for developers' },
-    { id:'ctx', label:'Context Package',   desc:'Portable context for other AIs' },
+    { id:'ctx', label:'Context Package',   desc:'Portable context for one conversation' },
   ];
   let chosen = 'md';
   const fmtWrap = document.createElement('div'); fmtWrap.style.cssText='display:flex;flex-direction:column;gap:5px';
   const selBorder = dark?'#fff':'#000';
   const selBg = dark?'rgba(255,255,255,.06)':'rgba(0,0,0,.04)';
   const defBorder = dark?'rgba(255,255,255,.1)':'rgba(0,0,0,.09)';
-  formats.forEach(f => {
+  formats.filter(format => format.id !== 'ctx' || _selectedIds.size === 1).forEach(f => {
     const btn = document.createElement('button'); btn.dataset.fmt = f.id;
     Object.assign(btn.style, { display:'flex', alignItems:'center', gap:'10px', padding:'9px 11px', border:`1.5px solid ${defBorder}`, borderRadius:'7px', background:'none', cursor:'pointer', fontFamily:'inherit', color:dark?'#f0f0f0':'#111', textAlign:'left', transition:'border-color .1s,background .1s' });
     btn.innerHTML = `<span><span style="display:block;font-weight:600;font-size:12.5px">${f.label}</span><span style="display:block;font-size:10.5px;opacity:.4;margin-top:1px">${f.desc}</span></span>`;
@@ -2147,38 +1237,24 @@ function _showExportModal() {
 async function _runExport(format, progress) {
   if (!_extCtxOk()) throw new Error('Extension reloaded — please refresh the page');
 
-  // Get conversation data — try DOM first, fall back to API
   const convos = [];
   const ids = [..._selectedIds];
-
-  for (let i = 0; i < ids.length; i++) {
-    if (!_extCtxOk()) throw new Error('Extension reloaded');
-    if (progress) progress.textContent = `Fetching ${i+1} / ${ids.length}…`;
-
-    let convo = null;
-
-    if (ids.length === 1 && _encryptedIds.has(ids[0]) && _vaultPassphrase) {
-      const messages = await _decryptVaultMessages(ids[0]);
-      if (messages.length) convo = { chatId: ids[0], title: 'Hidden chat', model: 'ChatGPT', messageCount: messages.length, messages, source: 'Vault' };
+  for (const [index, id] of ids.entries()) {
+    if (progress) progress.textContent = `Reading ${index + 1} of ${ids.length}…`;
+    let convo;
+    if (_encryptedIds.has(id)) {
+      if (!_vaultPassphrase) throw new Error('Unlock Hidden Chats before exporting an encrypted transcript.');
+      const messages = await _decryptVaultMessages(id);
+      if (messages.length) convo = { chatId: id, title: 'Hidden chat', messageCount: messages.length, messages, source: 'Vault' };
+    } else {
+      if (_resolveChatId(_chatIdFromPath()) === id) convo = extractFromDOM();
+      if (!convo?.messages.length) convo = await exportLog(id);
     }
-
-    if (!convo && ids.length === 1) {
-      convo = extractFromDOM();
-    }
-
-    // Fall back to API
-    if (!convo) {
-      let h;
-      try { h = await getHeaders(); } catch (e) { if (_isCtxErr(e)) throw new Error('Extension reloaded'); }
-      if (!h?.authorization) throw new Error('Auth not captured — send a message in ChatGPT first');
-      convo = await extractFromAPI(ids[i], h);
-    }
-
-    if (convo) convos.push(convo);
-    try { await sleep(120); } catch (e) { if (_isCtxErr(e)) throw new Error('Extension reloaded'); }
+    if (!convo?.messages.length) throw new Error('Open each selected chat to make its transcript available, then retry.');
+    if (!convo.title) convo.title = _findChatLink(id)?.textContent.trim() || 'Untitled';
+    convos.push(convo);
   }
-
-  if (!convos.length) throw new Error('No conversations could be fetched');
+  if (!convos.length) throw new Error('Select a chat first.');
 
   const date = new Date().toISOString().slice(0,10);
   const sanitize = t => (t||'chat').replace(/[^\w\s-]/g,'').trim().replace(/\s+/g,'_').slice(0,60)||'chat';
@@ -2191,170 +1267,80 @@ async function _runExport(format, progress) {
   if (format==='pdf')  printHtml(toPdfHtml(convos));
 }
 
-// ---------------------------------------------------------------------------
-// MUTATION OBSERVER — single narrowly-scoped observer
-// ---------------------------------------------------------------------------
-let _riInject = false;
-let _riObserve = false;
-let _riBadge = false;
-let _riSidebar = false;
+// Batch sidebar and conversation updates on native DOM changes.
+let refreshFrame = 0;
+let logTimer = 0;
+let lastPath = location.pathname;
+let vaultReady = false;
 
-function _schedInject() {
-  if (_riInject) return; _riInject = true;
-  requestAnimationFrame(() => {
-    _riInject = false;
-    if (!_dead && _s.bulkActions) {
-      try { injectCheckboxes(); if (_s.alphaMode) _renderVaultHeader(); } catch (e) { console.error('[CGPT+] injectCheckboxes error:', e); }
+function scheduleLog() {
+  clearTimeout(logTimer);
+  const chatId = _chatIdFromPath();
+  if (!_s.alphaMode || !vaultReady || !chatId || _encryptedIds.has(chatId)) return;
+  logTimer = setTimeout(() => {
+    if (_extCtxOk() && _s.alphaMode && !_encryptedIds.has(chatId) && chatId === _chatIdFromPath()) {
+      scanAndLog(chatId).catch(error => console.error('[Modus] Could not save chat log:', error.message));
     }
+  }, 1000);
+}
+
+function scheduleRefresh() {
+  if (!_uiReady || refreshFrame) return;
+  refreshFrame = requestAnimationFrame(() => {
+    refreshFrame = 0;
+    if (!_extCtxOk()) return;
+    if (_s.bulkActions) injectCheckboxes();
+    if (_s.alphaMode && vaultReady) _renderVaultHeader();
+    if (_s.compactSidebar) setupCompactSidebar();
+    if (_s.dateGroups) _scheduleDateGroups();
+    if (_s.lagFix) observeMessages();
+    positionInspector();
   });
 }
-function _schedObserve() {
-  if (_riObserve) return; _riObserve = true;
-  requestAnimationFrame(() => { _riObserve = false; if (!_dead && _s.lagFix) observeMessages(); });
+
+function _trackPathAlias(before, after) {
+  if (before && after && before !== after && before.startsWith('WEB:') && !after.startsWith('WEB:')) _migrateChatId(before, after);
 }
-function _schedBadge() {
-  if (_riBadge) return; _riBadge = true;
-  requestAnimationFrame(() => {
-    _riBadge = false;
-    if (!_dead && _s.modelBadge) { try { setupModelBadge(); } catch (e) { console.error('[CGPT+] setupModelBadge error:', e); } }
-  });
-}
-function _schedSidebar() {
-  if (_riSidebar) return; _riSidebar = true;
-  requestAnimationFrame(() => {
-    _riSidebar = false;
-    if (!_dead && _s.compactSidebar && !document.getElementById('cgpt-icon-grid')) setupCompactSidebar();
-  });
+
+function _onNav() {
+  if (!_uiReady || lastPath === location.pathname) return;
+  const before = conversationId(lastPath);
+  const after = _chatIdFromPath();
+  lastPath = location.pathname;
+  const replacesTemporary = before?.startsWith('WEB:') && after && !after.startsWith('WEB:');
+  if (replacesTemporary) _trackPathAlias(before, after);
+  _sbBgCache = null;
+  closeInspectorDetails();
+  _rememberPendingId();
+  scheduleRefresh();
+  renderInspector();
+  scheduleLog();
 }
 
 const _mutObs = new MutationObserver(mutations => {
-  if (_dead) { _mutObs.disconnect(); return; }
-  if (!_uiReady) return;
-  for (const mut of mutations) {
-    if (mut.type === 'attributes' && mut.target?.matches?.('a[href^="/c/"],a[href^="/uc/"]')) {
-      _schedInject();
-      continue;
+  if (!_extCtxOk()) { _mutObs.disconnect(); return; }
+  _onNav();
+  for (const mutation of mutations) {
+    const element = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
+    if (!element || element.closest('#cgpt-top-inspector, #cgpt-action-bar, #cgpt-icon-grid, [data-cgpt-vault-row], [data-cgpt-dg-hdr]')) continue;
+    if (mutation.type === 'childList') {
+      const changed = [...mutation.addedNodes, ...mutation.removedNodes];
+      if (changed.length && changed.every(node => node.nodeType === 1 &&
+        node.matches('[id^="cgpt-"], [class^="cgpt-"], [data-cgpt-vault-row], [data-cgpt-dg-hdr]'))) continue;
     }
-    for (const node of mut.addedNodes) {
-      if (node.nodeType !== 1) continue;
-      if (!_riInject) {
-        const href = node.getAttribute?.('href');
-        if (href?.startsWith('/c/') || href?.startsWith('/uc/')) { _schedInject(); continue; }
-      }
-      if (!_riObserve) {
-        if (node.hasAttribute?.('data-message-author-role') || node.hasAttribute?.('data-message-role')) { _schedObserve(); continue; }
-      }
-      if (!_riBadge) {
-        const aria = node.getAttribute?.('aria-label') || '';
-        if (/current model|model/i.test(aria)) { _schedBadge(); continue; }
-      }
-      if (node.children?.length) {
-        if (!_riInject && _s.bulkActions && (nodeMatches(node, 'sidebarLink') || node.classList?.contains('cgpt-bulk-item'))) _schedInject();
-        if (!_riObserve && _s.lagFix && (node.querySelector('[data-message-author-role]') || node.querySelector('[data-message-role]'))) _schedObserve();
-        if (!_riBadge && _s.modelBadge && nodeMatches(node, 'modelBtn')) _schedBadge();
-        if (!_riSidebar && _s.compactSidebar && nodeMatches(node, 'sidebarTools')) _schedSidebar();
-      }
-    }
-    if (!_riBadge) {
-      for (const node of mut.removedNodes) {
-        if (node.nodeType === 1 && node.id === 'cgpt-model-badge') { _schedBadge(); break; }
-      }
-    }
+    if (element.closest('main, #main')) {
+      scheduleLog();
+      if (mutation.type === 'childList' && [...mutation.addedNodes].some(node => node.nodeType === 1 &&
+        (node.matches('[data-message-author-role], [data-message-role]') ||
+          node.querySelector('[data-message-author-role], [data-message-role]')))) scheduleRefresh();
+    } else if (mutation.type !== 'characterData') scheduleRefresh();
   }
 });
-_mutObs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'data-cgpt-id'] });
 
-// ---------------------------------------------------------------------------
-// SPA NAVIGATION
-// ---------------------------------------------------------------------------
-function _onNav() {
-  if (!_uiReady) return;
-  _sbBgCache = null;
-  _apiConversation = null;
-  _ctxSnapshot = buildContextSnapshot();
-  _ctxToks = null; _ctxWin = null; _ctxFiles = 0; _ctxModel = ''; _ctxModelTitle = '';
-  _limitsProgress = {};
-  _lastCtxFetch = 0; _ctxBarRetries = 0;
-  _teardownCtxRefreshObserver();
-  document.getElementById('cgpt-ctx-bar')?.remove();
-  document.getElementById('cgpt-ctx-warn')?.remove();
-  document.getElementById('cgpt-ctx-popover')?.remove();
-  _cgptGridRetried = false;
-  _cgptGridRetryCount = 0;
-  console.log('[CGPT+] Navigation detected');
-  _rememberPendingId();
-  _reconcilePendingId();
-
-  // Scan and log current conversation messages
-  const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1];
-  if (chatId) {
-    const scanLog = () => {
-      if (_encryptedIds.has(chatId)) return;
-      try { ChatLog.scanAndLog(chatId); } catch {}
-    };
-    requestAnimationFrame(scanLog);
-    setTimeout(scanLog, 1000);
-  }
-
-  requestAnimationFrame(() => {
-    if (_s.compactSidebar) { try { setupCompactSidebar(); } catch (e) { console.error('[CGPT+] _onNav compactSidebar:', e); } }
-    if (_s.dateGroups) { teardownDateGroups(); setTimeout(setupDateGroups, 600); }
-    requestAnimationFrame(() => {
-      if (_s.modelBadge) { try { setupModelBadge(true); } catch (e) { console.error('[CGPT+] _onNav modelBadge:', e); } }
-      if (_s.contextBar || _s.contextWarning || _s.modelBadge) {
-        if (_s.contextBar) _getOrCreateCtxBar();
-        if (chatId) { _fetchCtxData(chatId); _setupCtxRefreshObserver(); }
-        else { _teardownCtxRefreshObserver(); _renderCtxBar(); }
-      }
-      if (_s.bulkActions) {
-        try { injectCheckboxes(); if (_s.alphaMode) setupVault(); } catch (e) { console.error('[CGPT+] _onNav bulkActions:', e); }
-      }
-    });
-  });
-}
-
-const _origPush = history.pushState.bind(history);
-const _origReplace = history.replaceState.bind(history);
-const _pathChatId = () => location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1] || null;
-function _trackPathAlias(beforeId, afterId) {
-  if (beforeId && afterId && beforeId !== afterId && beforeId.startsWith('WEB:')) _migrateChatId(beforeId, afterId);
-}
-history.pushState = function (...a) {
-  const beforeId = _pathChatId();
-  _origPush(...a);
-  _trackPathAlias(beforeId, _pathChatId());
-  _onNav();
-};
-history.replaceState = function (...a) {
-  const beforeId = _pathChatId();
-  _origReplace(...a);
-  const afterId = _pathChatId();
-  _trackPathAlias(beforeId, afterId);
-  if (_s.contextBar || _s.contextWarning) {
-    if (afterId) _fetchCtxData(afterId); else { _ctxToks = 0; _renderCtxBar(); }
-  }
-};
-window.addEventListener('popstate', _onNav, { passive: true });
-
-// ---------------------------------------------------------------------------
-// WATCHDOG
-// ---------------------------------------------------------------------------
-function _startWatchdog() {
-  if (_watchdogTimer) return;
-  _watchdogTimer = setInterval(() => {
-    if (_dead) { clearInterval(_watchdogTimer); _watchdogTimer = 0; return; }
-    const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1];
-    if (!chatId) return;
-    if (_s.modelBadge) {
-      const btn = queryFirst('modelBtn');
-      if (btn) _readModel(btn);
-    }
-    if ((_s.contextBar || _s.contextWarning) && Date.now() - _lastCtxFetch > 7000) {
-      _lastCtxFetch = Date.now();
-      _fetchCtxData(chatId);
-    }
-  }, 8000);
-}
+window.navigation?.addEventListener('currententrychange', _onNav);
+window.addEventListener('popstate', _onNav);
+window.addEventListener('resize', () => positionInspector());
+document.addEventListener('pointerup', () => { if (_uiReady) scheduleRefresh(); });
 
 // ---------------------------------------------------------------------------
 // SETTINGS
@@ -2367,13 +1353,14 @@ function _apply(key) {
       break;
     case 'alphaMode':
       if (_s.alphaMode) {
-        if (_s.bulkActions) setupVault();
-        _renderActionBar();
+        setupVault().then(() => { vaultReady = true; scheduleLog(); scheduleRefresh(); }).catch(console.error);
       } else {
-        document.getElementById('cgpt-vault-hdr')?.remove();
+        clearTimeout(logTimer);
+        _closeVault();
+        document.querySelectorAll('[data-cgpt-locked]').forEach(link => link.style.removeProperty('display'));
         document.querySelectorAll('.cgpt-lock-icon').forEach(el => el.remove());
-        _renderActionBar();
       }
+      _renderActionBar();
       break;
     case 'bulkActions':
       if (_s.bulkActions) { injectCheckboxes(); if (_s.alphaMode) _renderVaultHeader(); break; }
@@ -2388,27 +1375,12 @@ function _apply(key) {
       _selectedIds.clear(); _lastCb = null;
       break;
     case 'compactSidebar':
-      if (_s.compactSidebar) { setupCompactSidebar(); break; }
-      document.getElementById('cgpt-icon-grid')?.remove();
-      document.getElementById('cgpt-compact-css')?.remove();
-      document.documentElement.removeAttribute('data-cgpt-compact');
-      _compactAnchor = null;
-      document.querySelectorAll('[data-cgpt-grid-hidden]').forEach(el => { el.style.removeProperty('display'); delete el.dataset.cgptGridHidden; });
-      document.querySelectorAll('[data-cgpt-container-hidden]').forEach(el => { el.style.removeProperty('display'); delete el.dataset.cgptContainerHidden; });
-       _cgptGridRetried = false;
-       _cgptGridRetryCount = 0;
-       break;
-
-    case 'modelBadge':
-      if (_s.modelBadge) { setupModelBadge(true); setupContextBar(); break; }
-      document.getElementById('cgpt-model-badge')?.remove();
-      document.getElementById('cgpt-ctx-bar')?.remove();
-      _bannerObs?.disconnect(); _modelBtnObs?.disconnect();
+      if (_s.compactSidebar) setupCompactSidebar(); else _clearCompactSidebar();
       break;
+    case 'modelBadge':
     case 'contextBar':
     case 'contextWarning':
-      if (_s.contextBar || _s.contextWarning) setupContextBar();
-      else teardownContextBar();
+      renderInspector();
       break;
     case 'dateGroups':
       if (_s.dateGroups) setupDateGroups(); else teardownDateGroups();
@@ -2416,122 +1388,46 @@ function _apply(key) {
   }
 }
 
-try {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (_dead || area !== 'sync') return;
-    Object.keys(changes).forEach(k => { if (k in _s) { _s[k] = changes[k].newValue; _apply(k); } });
-  });
-  chrome.runtime.onMessage.addListener(msg => {
-    if (_dead || msg?.type !== 'CGPT_SETTINGS_UPDATE') return;
-    const inc = msg.settings || {};
-    Object.keys(DEFAULT_SETTINGS).forEach(k => {
-      if (k in inc && _s[k] !== inc[k]) { _s[k] = inc[k]; _apply(k); }
-    });
-  });
-} catch (e) { /* extension context already invalid */ }
-
-// Global error absorbers
-window.addEventListener('unhandledrejection', ev => {
-  if (_isCtxErr(ev.reason)) { ev.preventDefault(); _killScript(); }
-});
-window.addEventListener('error', ev => {
-  const src = ev.error || ev.message || '';
-  if (_isCtxErr(src)) { ev.preventDefault(); _killScript(); }
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (!_uiReady || !_extCtxOk() || area !== 'local') return;
+  for (const [key, change] of Object.entries(changes)) {
+    if (!(key in DEFAULT_SETTINGS)) continue;
+    _s[key] = change.newValue ?? DEFAULT_SETTINGS[key];
+    _apply(key);
+  }
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (_dead || document.hidden) return;
-  const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9:-]+)/)?.[1];
-  if (!chatId) return;
-  if (_s.modelBadge) {
-    const btn = queryFirst('modelBtn');
-    if (btn) _readModel(btn);
-  }
-  if (_s.contextBar || _s.contextWarning || _s.modelBadge) {
-    _lastCtxFetch = Date.now();
-    _fetchCtxData(chatId);
-  }
-}, { passive: true });
-
-// ---------------------------------------------------------------------------
-// BOOT
-// ---------------------------------------------------------------------------
-const boot = () => {
-  _syncGet(DEFAULT_SETTINGS).then(async stored => {
-    if (!_extCtxOk() || _dead) return;
-    _s = { ...DEFAULT_SETTINGS, ...stored };
-    await _loadIdAliases();
-    if (!_extCtxOk() || _dead) return;
-    _rememberPendingId();
-    _reconcilePendingId();
-    console.log('[CGPT+] Settings loaded:', _s);
-    _setupSendInterceptor();
-
-    if (_s.lagFix)     { setupVirtualization(); console.log('[CGPT+] Virtualization enabled'); }
-    if (_s.modelBadge) { setupModelBadge(); console.log('[CGPT+] Model badge initialized'); }
-    if (_s.contextBar || _s.contextWarning || _s.modelBadge) { setupContextBar(); console.log('[CGPT+] Context bar initialized'); }
-
-    _idle(() => {
-      if (_s.bulkActions) {
-        try {
-          injectCheckboxes();
-          console.log('[CGPT+] Checkboxes injected');
-          if (_s.alphaMode) setupVault();
-          _reconcilePendingId();
-        } catch (e) { console.error('[CGPT+] Checkbox injection error:', e); }
-      }
-      if (_s.compactSidebar) {
-        try { setupCompactSidebar(); console.log('[CGPT+] Compact sidebar initialized'); }
-        catch (e) { console.error('[CGPT+] Compact sidebar error:', e); }
-      }
-       if (_s.dateGroups) {
-         try { setupDateGroups(); console.log('[CGPT+] Date groups initialized'); }
-         catch (e) { console.error('[CGPT+] Date groups error:', e); }
-       }
-     });
-     if (_s.compactSidebar) [1800, 4000, 8000].forEach(delay => setTimeout(() => { if (!_dead && _s.compactSidebar) { try { setupCompactSidebar(); } catch (e) { console.error('[CGPT+] Compact sidebar refresh error:', e); } } }, delay));
-
-    _startWatchdog();
-    const initialChatId = _chatIdFromPath();
-    if (initialChatId) setTimeout(() => {
-      if (!_encryptedIds.has(initialChatId)) {
-        try { ChatLog.scanAndLog(initialChatId); } catch {}
-      }
-    }, 500);
-    console.log(`[CGPT+] v${EXTENSION_VERSION} ready`);
-
-    setTimeout(() => {
-      const cbCount = document.querySelectorAll('.cgpt-cb').length;
-      const gridExists = !!document.getElementById('cgpt-icon-grid');
-      console.log(`[CGPT+] Re-check: ${cbCount} checkboxes, icon-grid: ${gridExists}`);
-      if (_s.bulkActions && cbCount === 0 && document.querySelectorAll('a[href^="/c/"], a[href^="/uc/"]').length > 0) {
-        console.log('[CGPT+] No checkboxes found, forcing re-injection...');
-        try { injectCheckboxes(); } catch (e) { console.error('[CGPT+] Force re-inject failed:', e); }
-      }
-      if (_s.compactSidebar && !gridExists && (document.querySelector('a[href="/images"]') || document.querySelector('[data-octane-navigation-item="images"]') || document.querySelector('button[aria-label="Deep research"]'))) {
-        console.log('[CGPT+] Icon grid not found, forcing setup...');
-        try { setupCompactSidebar(); } catch (e) { console.error('[CGPT+] Force setup failed:', e); }
-      }
-    }, 3000);
-  });
-};
+async function boot() {
+  _s = await loadSettings();
+  await _loadIdAliases();
+  if (!_extCtxOk()) return;
+  if (_s.alphaMode) await setupVault();
+  vaultReady = true;
+  _rememberPendingId();
+  _reconcilePendingId();
+  if (_s.lagFix) setupVirtualization();
+  renderInspector();
+  _mutObs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href'] });
+  scheduleRefresh();
+  scheduleLog();
+}
 
 const scheduleBoot = () => {
   if (_dead || _uiReady) return;
   const launch = () => {
     if (_dead || _uiReady) return;
     _uiReady = true;
-    boot();
+    boot().catch(error => { if (!_isCtxErr(error)) console.error('[Modus] Could not initialize:', error.message); });
   };
   if ('requestIdleCallback' in window) {
-    requestIdleCallback(() => requestAnimationFrame(launch), { timeout: 2000 });
+    requestIdleCallback(launch, { timeout: 2000 });
   } else {
-    setTimeout(launch, 1000);
+    setTimeout(launch, 0);
   }
 };
 
 if (document.readyState === 'loading') {
-  window.addEventListener('load', scheduleBoot, { once: true });
+  document.addEventListener('DOMContentLoaded', scheduleBoot, { once: true });
 } else {
   scheduleBoot();
 }

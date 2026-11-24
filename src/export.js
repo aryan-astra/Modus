@@ -1,11 +1,11 @@
 // ===========================================================================
 // ChatGPT Enhanced - Export Module
-// Extracts conversation data from the DOM with API fallback.
+// Extracts conversation data from the DOM and formats local exports.
 // Supports Markdown, Plain Text, PDF, and JSON formats.
 // Also supports a "context package" format for portability to other AIs.
 // ===========================================================================
 
-import { extractId, queryAll } from './compat/selectors.js';
+import { conversationId } from './context-data.js';
 
 /**
  * Extract conversation data from the current page DOM.
@@ -13,18 +13,15 @@ import { extractId, queryAll } from './compat/selectors.js';
  * because it reads what the user actually sees.
  */
 export function extractFromDOM() {
-  const chatId = location.pathname.match(/\/(?:c|uc)\/([a-zA-Z0-9-]+)/)?.[1] || null;
+  const chatId = conversationId(location.pathname);
   if (!chatId) return null;
 
-  const titleEl = document.querySelector('h1') ||
-                  document.querySelector('[data-testid="conversation-title"]') ||
-                  document.querySelector('header h1');
+  const titleEl = document.querySelector('[data-testid="conversation-title"]') ||
+                  document.querySelector('nav a[aria-current="page"]') ||
+                  document.querySelector('main h1');
   const title = (titleEl?.textContent || 'Untitled').trim();
-
-  const modelEl = document.getElementById('cgpt-badge-label') ||
-                  document.querySelector('button[aria-haspopup="menu"]') ||
-                  document.querySelector('button[aria-label*="model"]');
-  const model = (modelEl?.textContent || 'ChatGPT').trim();
+  const modelElement = document.getElementById('cgpt-model-badge');
+  const model = modelElement?.title === 'Model reported for the assistant reply' ? modelElement.textContent.trim() : null;
 
   const msgs = [];
   const msgEls = document.querySelectorAll('[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]');
@@ -46,22 +43,6 @@ export function extractFromDOM() {
     messages: msgs,
     source: 'DOM',
   };
-}
-
-/**
- * Extract conversation data from the ChatGPT API.
- * Requires valid authorization headers. Falls back gracefully.
- */
-export async function extractFromAPI(chatId, headers) {
-  if (!chatId || !headers?.authorization) return null;
-  try {
-    const r = await fetch(`https://chatgpt.com/backend-api/conversation/${chatId}`, { headers });
-    if (!r.ok) return null;
-    const data = await r.json();
-    return parseApiResponse(data, chatId);
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -92,7 +73,7 @@ export function parseApiResponse(data, chatId) {
   return {
     chatId,
     title: data.title || 'Untitled',
-    model: data.default_model_slug || 'ChatGPT',
+    model: data.default_model_slug || null,
     exportedAt: new Date().toISOString(),
     messageCount: path.length,
     messages: path.map(m => ({ role: m.role, text: m.text })),
@@ -111,9 +92,9 @@ export function toMarkdown(convos) {
     const msgs = Array.isArray(c?.messages) ? c.messages : [];
     if (ci > 0) out.push('', '---', '');
     out.push('# ' + (c?.title || 'Untitled'), '');
-    out.push('Model: ' + (c?.model || 'ChatGPT'));
+    out.push('Model: ' + (c?.model || 'Not reported'));
     out.push('Exported: ' + date);
-    out.push('Source: ChatGPT Enhanced');
+    out.push('Source: ' + (c?.source || 'Modus'));
     if (c?.messageCount !== undefined) out.push('Messages: ' + c.messageCount);
     out.push('');
     msgs.forEach(m => {
@@ -138,9 +119,9 @@ export function toPlainText(convos) {
     const msgs = Array.isArray(c?.messages) ? c.messages : [];
     if (ci > 0) out.push('', SEP, '');
     out.push((c?.title || 'UNTITLED').toUpperCase(), '');
-    out.push('Model:    ' + (c?.model || 'ChatGPT'));
+    out.push('Model:    ' + (c?.model || 'Not reported'));
     out.push('Exported: ' + date);
-    out.push('Source:   ChatGPT Enhanced');
+    out.push('Source:   ' + (c?.source || 'Modus'));
     out.push('', SEP, '');
     msgs.forEach(m => {
       out.push('[' + (m?.role === 'user' ? 'USER' : 'ASSISTANT') + ']');
@@ -176,7 +157,7 @@ export function toContextPackage(convo) {
     const role = m.role === 'user' ? 'User' : 'Assistant';
     return `${role}: ${m.text}`;
   }).join('\n\n');
-  return sysPrompt + history + `\n\n---\nEnd of conversation "${convo.title || 'Untitled'}". Model: ${convo.model || 'ChatGPT'}`;
+  return sysPrompt + history + `\n\n---\nEnd of conversation "${convo.title || 'Untitled'}". Model: ${convo.model || 'Not reported'}`;
 }
 
 /**
@@ -197,7 +178,7 @@ export function toPdfHtml(convos) {
     return s;
   };
   const date = new Date().toISOString().slice(0, 10);
-  const modelName = convos[0]?.model || 'ChatGPT';
+  const modelName = esc(convos[0]?.model || 'Not reported');
   const totalMsgs = convos.reduce((a, c) => a + (Array.isArray(c?.messages) ? c.messages.length : 0), 0);
   const singleTitle = convos.length === 1 ? esc(convos[0]?.title || 'Untitled') : null;
   const docTitle = singleTitle || 'ChatGPT Enhanced Export';

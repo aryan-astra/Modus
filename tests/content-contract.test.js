@@ -1,51 +1,168 @@
-import { describe, it } from 'node:test';
+import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { JSDOM } from 'jsdom';
 
-const source = await readFile(new URL('../src/content.js', import.meta.url), 'utf8');
+const read = file => readFile(new URL('../' + file, import.meta.url), 'utf8');
+const sniffer = await read('net-sniffer.js');
+const content = await read('content.js');
+const manifest = JSON.parse(await read('manifest.json'));
 
-describe('content script integration contract', () => {
-  it('wires the message stream and vault observers', () => {
-    assert.match(source, /function _setupSendInterceptor\(/);
-    assert.match(source, /function _setupDecryptObserver\(/);
-    assert.match(source, /_setupSendInterceptor\(\)/);
+function fakePage(path) {
+  const dom = new JSDOM(`<!DOCTYPE html><body>
+    <nav aria-label="Chat history"><ul>
+      <li><button>New chat</button></li><li><button>Images</button></li>
+      <li><button aria-haspopup="menu">More</button></li>
+      <li><a href="/c/test-chat">Example</a></li>
+    </ul></nav><main></main>`, {
+    url: 'https://chatgpt.com' + path, runScripts: 'outside-only', pretendToBeVisual: true,
   });
-
-  it('keeps model and compact controls in extension-owned UI', () => {
-    assert.match(source, /cgpt-ui-layer/);
-    assert.match(source, /data-cgpt-compact/);
-    assert.doesNotMatch(source, /btn\.parentElement\.insertBefore\(b/);
-    assert.doesNotMatch(source, /newChatA\.insertAdjacentElement/);
-    assert.doesNotMatch(source, /navEl\.insertBefore\(hdr/);
+  const { window } = dom;
+  window.Element.prototype.getClientRects = () => [{}];
+  const events = [];
+  const listeners = [];
+  window.addEventListener('message', event => events.push(event.data));
+  window.postMessage = (data, origin) => queueMicrotask(() => {
+    assert.equal(origin, window.location.origin);
+    window.dispatchEvent(new window.MessageEvent('message', { data, origin, source: window }));
   });
+  window.chrome = { runtime: { id: 'test' }, storage: {
+    local: { get: async () => ({ lagFix: false }), set: async () => {} },
+    sync: { get: async () => ({}) },
+    onChanged: { addListener: listener => listeners.push(listener) },
+  } };
+  window.matchMedia = () => ({ addEventListener() {} });
+  window.TextDecoder = TextDecoder;
+  return { dom, window, events, listeners };
+}
 
-  it('waits for the ChatGPT UI before injecting DOM', () => {
-    assert.match(source, /_uiReady/);
-    assert.match(source, /requestIdleCallback/);
-  });
+async function waitFor(find) {
+  for (let tries = 0; tries < 100; tries++) {
+    const result = find();
+    if (result) return result;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail('Expected browser state was not reached');
+}
 
-  it('uses the AES vault helpers instead of only importing them', () => {
-    assert.match(source, /await encrypt\(/);
-    assert.match(source, /await decrypt\(/);
-  });
+function jsonResponse(path, body) {
+  const response = new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  Object.defineProperty(response, 'url', { value: 'https://chatgpt.com' + path });
+  return response;
+}
 
-  it('reconciles temporary conversation IDs and captures locked transcripts', () => {
-    assert.match(source, /ID_ALIAS_KEY/);
-    assert.match(source, /_trackPathAlias/);
-    assert.match(source, /attributeFilter: \['href', 'data-cgpt-id'\]/);
-    assert.match(source, /await _scanVaultMessages\(activeChatId\)/);
-  });
+it('ships passive MAIN-world and isolated scripts without header access', async () => {
+  assert.deepEqual(manifest.permissions, ['storage']);
+  assert.ok(manifest.content_scripts.every(spec => spec.run_at === 'document_start'));
+  assert.ok(manifest.content_scripts.some(spec => spec.world === 'MAIN' && spec.js.includes('net-sniffer.js')));
+  assert.doesNotMatch(content, /\bfetch\s*\(|\bXMLHttpRequest\b/);
+  assert.doesNotMatch(await read('background.js'), /chrome\.webRequest/);
+});
 
-  it('keeps API-backed model/context details in the sidebar', () => {
-    assert.match(source, /buildContextSnapshot/);
-    assert.match(source, /cgpt-sidebar-panel/);
-    assert.match(source, /cgpt-top-inspector/);
-    assert.match(source, /cgpt-sidebar-spacer/);
-    assert.match(source, /margin-top/);
-    assert.match(source, /_apiModels/);
-    assert.match(source, /_apiAccount/);
-    assert.match(source, /total not reported/);
-    assert.doesNotMatch(source, /const CTX_WINS/);
-    assert.doesNotMatch(source, /function _getCtxWindow/);
+it('replays early metadata, keeps conversations independent and applies local settings', async t => {
+  const { dom, window, listeners, events } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const path = '/backend-api/conversation/test-chat';
+  const response = jsonResponse(path, {
+    current_node: 'r', mapping: { r: { message: {
+      author: { role: 'assistant' }, content: { parts: ['private prompt'] },
+      metadata: { model_slug: 'observed-reply', usage: { input_tokens: 1240 } },
+    } } },
   });
+  const original = Promise.resolve(response);
+  let calls = 0;
+  window.fetch = () => { calls++; return original; };
+  window.eval(sniffer);
+  assert.equal(window.fetch(path), original);
+  assert.equal(await response.clone().json().then(data => data.current_node), 'r');
+  await waitFor(() => events.find(event => event.kind === 'conversation'));
+  assert.ok(events.every(event => !JSON.stringify(event).includes('private prompt')));
+  window.eval(content);
+  const badge = await waitFor(() => window.document.getElementById('cgpt-model-badge'));
+  assert.equal(badge.textContent.trim(), 'observed-reply');
+  assert.match(window.document.getElementById('cgpt-ctx-bar').textContent, /1,240/);
+  await waitFor(() => window.document.querySelector('#cgpt-icon-grid button'));
+  assert.equal(window.document.querySelectorAll('#cgpt-icon-grid button').length, 1);
+  assert.equal(window.document.querySelector('button[aria-haspopup="menu"]').textContent, 'More');
+  window.history.pushState(null, '', '/c/unknown');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  assert.equal(badge.getAttribute('aria-label'), 'Response model unavailable');
+  assert.match(window.document.getElementById('cgpt-ctx-bar').textContent, /Context/);
+  listeners[0]({ modelBadge: { newValue: false } }, 'local');
+  assert.equal(badge.hidden, true);
+  assert.equal(window.document.getElementById('cgpt-ctx-bar').hidden, false);
+  assert.equal(calls, 1);
+});
+
+it('observes SSE metadata across chunk boundaries while leaving the page stream readable', async t => {
+  const { dom, window, events } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const chunks = [
+    'data: {"conversation_id":"test-chat","message":{"id":"r","author":{"role":"assistant"},"metadata":{"model_slug":"stream-mo',
+    'del"}}}\r\n\r',
+    '\ndata: {"p":"/message/metadata/usage","o":"add","v":{"input_tokens":45}}\n\ndata: [DONE]\n\n',
+  ];
+  const streamed = new Response(new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+      controller.close();
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+  Object.defineProperty(streamed, 'url', { value: 'https://chatgpt.com/backend-api/f/conversation' });
+  window.fetch = async () => streamed;
+  window.eval(sniffer);
+  assert.equal(await (await window.fetch('/backend-api/f/conversation', { method: 'POST' })).text(), chunks.join(''));
+  const observed = await waitFor(() => events.find(event => event.data?.used === 45));
+  assert.equal(observed.data.model, 'stream-model');
+  assert.equal(observed.id, 'test-chat');
+  assert.equal(events[0].phase, 'start');
+});
+
+it('reads native XHR JSON without publishing request headers or memory text', async t => {
+  const { dom, window, events } = fakePage('/');
+  t.after(() => dom.window.close());
+  class ExampleRequest extends window.EventTarget {
+    open(method, url) { this.responseURL = new URL(url, window.location.origin).href; }
+    send() {
+      this.status = 200;
+      this.response = { memory_enabled: true, memories: [{ content: 'private memory' }] };
+      this.dispatchEvent(new window.Event('loadend'));
+    }
+  }
+  window.XMLHttpRequest = ExampleRequest;
+  window.eval(sniffer);
+  const request = new window.XMLHttpRequest();
+  request.open('GET', '/backend-api/memories');
+  request.responseType = 'json';
+  request.send();
+  const event = await waitFor(() => events.find(event => event.kind === 'memory'));
+  assert.deepEqual({ ...event.data }, { enabled: true, count: 1 });
+  assert.equal(request.response.memories[0].content, 'private memory');
+});
+
+it('archives a selected sidebar row through its own native menu', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const link = document.querySelector('a[href="/c/test-chat"]');
+  const row = link.parentElement;
+  const trigger = document.createElement('button');
+  trigger.id = 'native-menu-trigger';
+  trigger.setAttribute('aria-label', 'Chat actions');
+  trigger.addEventListener('click', () => {
+    const menu = document.createElement('div');
+    menu.id = 'native-menu-items';
+    const item = document.createElement('button');
+    item.textContent = 'Archive';
+    item.addEventListener('click', () => { row.remove(); menu.remove(); });
+    menu.append(item);
+    document.body.append(menu);
+  });
+  row.append(trigger);
+  window.eval(content);
+  const checkbox = await waitFor(() => link.querySelector('input.cgpt-cb'));
+  checkbox.click();
+  const archive = await waitFor(() => [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Archive'));
+  archive.click();
+  await waitFor(() => !row.isConnected && !document.querySelector('#cgpt-action-bar'));
 });

@@ -1,133 +1,122 @@
-/* ===========================================================================
-  Modus - styles.css
-   DOM structure verified 2026-02-22:
-   Each conversation = <a class="cgpt-bulk-item" href="/c/UUID">
-     <input class="cgpt-cb" type="checkbox">   ← injected first child
-     <div>Title text</div>
-     <button>Options</button>
-   </a>
-   =========================================================================== */
-
-/* ---------------------------------------------------------------------------
-   Conversation link — becomes our item container
-   --------------------------------------------------------------------------- */
-a.cgpt-bulk-item {
-  position: relative !important;
-  overflow: visible !important;   /* Prevent checkbox from being clipped */
-  /* Smooth padding reveal for checkbox */
-  transition: padding-left 0.12s ease;
-}
-
-/* Reveal checkbox space on hover */
-a.cgpt-bulk-item:hover {
-  padding-left: 28px !important;
-}
-
-/* Keep padding if checkbox is checked */
-a.cgpt-bulk-item:has(.cgpt-cb:checked) {
-  padding-left: 28px !important;
-}
-
-/* ---------------------------------------------------------------------------
-   Checkbox — floats at left edge of the <a>, hidden until hover/checked
-   --------------------------------------------------------------------------- */
-.cgpt-cb {
-  position:   absolute;
-  left:       5px;
-  top:        50%;
-  transform:  translateY(-50%);
-  width:      16px;
-  height:     16px;
-  margin:     0;
-  padding:    0;
-  z-index:    20;
-  cursor:     pointer;
-  accent-color: #ffffff;     /* white fill, black tick — matches dark sidebar */
-
-  /* Hidden by default */
-  opacity:        0;
+#cgpt-top-inspector {
+  --cgpt-bg: #fff;
+  --cgpt-surface: #f2f3fc;
+  --cgpt-border: #d9ddef;
+  --cgpt-ink: #19223b;
+  --cgpt-muted: #53607a;
+  --cgpt-accent: #4c49c6;
+  position: fixed;
+  z-index: 10000;
+  top: 8px;
+  left: var(--cgpt-chat-left, 0px);
+  right: 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
   pointer-events: none;
-  transition:     opacity 0.1s ease;
+  font: 13px/1.4 system-ui, sans-serif;
+  color: var(--cgpt-ink);
 }
 
-/* Reveal on row hover */
-a.cgpt-bulk-item:hover .cgpt-cb {
-  opacity:        1;
-  pointer-events: auto;
+:is(.dark, [data-theme="dark"]) #cgpt-top-inspector {
+  --cgpt-bg: #171925;
+  --cgpt-surface: #252942;
+  --cgpt-border: #383e5b;
+  --cgpt-ink: #f4f5ff;
+  --cgpt-muted: #b5bdd8;
+  --cgpt-accent: #a9acff;
 }
 
-/* Always visible when checked */
-.cgpt-cb:checked {
-  opacity:        1 !important;
-  pointer-events: auto !important;
-}
-
-/* ---------------------------------------------------------------------------
-   Action bar — pinned at the bottom of the nav sidebar
-   --------------------------------------------------------------------------- */
-#cgpt-action-bar {
-  position:    sticky;
-  bottom:      0;
-  left:        0;
-  right:       0;
-  display:     flex;
+#cgpt-top-inspector [hidden] { display: none !important; }
+.cgpt-inspector-controls { display: flex; gap: 4px; max-width: min(100% - 20px, 280px); }
+.cgpt-topbtn {
+  display: inline-flex;
   align-items: center;
-  flex-wrap:   wrap;
-  gap:         5px;
-  padding:     8px 8px;
-  background:  #171717;          /* Modus dark sidebar color */
-  border-top:  1px solid rgba(255, 255, 255, 0.08);
-  z-index:     999;
-  font-size:   12px;
-  color:       #ececec;
-  box-shadow:  0 -2px 8px rgba(0,0,0,0.3);
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 11px;
+  pointer-events: auto;
+  border: 1px solid var(--cgpt-border);
+  border-radius: 9px;
+  background: var(--cgpt-bg);
+  color: var(--cgpt-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cgpt-topbtn:hover, .cgpt-topbtn[aria-expanded="true"] { background: var(--cgpt-surface); }
+.cgpt-topbtn > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cgpt-topbtn:focus-visible, .cgpt-context-warning button:focus-visible {
+  outline: 2px solid var(--cgpt-accent);
+  outline-offset: 2px;
+}
+.cgpt-ctx-track {
+  flex: 0 0 26px;
+  display: block;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--cgpt-border);
+}
+.cgpt-ctx-fill { display: block; height: 100%; border-radius: inherit; background: var(--cgpt-accent); }
+.cgpt-menu, .cgpt-context-warning {
+  box-sizing: border-box;
+  width: min(344px, 100% - 24px);
+  max-height: calc(100dvh - 90px);
+  overflow: auto;
+  pointer-events: auto;
+  padding: 15px;
+  border: 1px solid var(--cgpt-border);
+  border-radius: 12px;
+  background: var(--cgpt-bg);
+  box-shadow: 0 10px 30px #0b10282b;
+}
+.cgpt-menu h2 { margin: 0 0 12px; font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
+.cgpt-menu section + section { border-top: 1px solid var(--cgpt-border); margin-top: 10px; padding-top: 9px; }
+.cgpt-menu h3 { margin: 0 0 5px; font-size: 11px; color: var(--cgpt-muted); font-weight: 700; }
+.cgpt-menu dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px 10px; margin: 0; }
+.cgpt-menu dt, .cgpt-menu dd { margin: 0; overflow-wrap: anywhere; }
+.cgpt-menu dd { text-align: end; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cgpt-menu .cgpt-unreported { color: var(--cgpt-muted); font-weight: 400; }
+.cgpt-inspector-note { margin: 10px 0 0; color: var(--cgpt-muted); font-size: 11px; }
+.cgpt-context-warning { display: flex; align-items: center; gap: 8px; padding-block: 8px; }
+.cgpt-context-warning button { margin-inline-start: auto; min-width: 26px; min-height: 26px; border-radius: 5px; color: inherit; }
+.cgpt-context-warning button:hover { background: var(--cgpt-surface); }
+
+@media (max-width: 700px) {
+  #cgpt-top-inspector { top: 52px; }
+  .cgpt-menu { max-height: calc(100dvh - 112px); }
 }
 
-#cgpt-count {
-  flex:          1;
-  font-weight:   600;
-  white-space:   nowrap;
-  overflow:      hidden;
-  text-overflow: ellipsis;
-  font-size:     12px;
+#cgpt-icon-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 8px;
+  align-items: center;
+  list-style: none;
 }
+[data-cgpt-grid-hidden], .cgpt-dg-hidden { display: none !important; }
+.cgpt-grid-btn, #cgpt-vault-hdr, .cgpt-dg-hdr {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.cgpt-grid-btn { display: grid; place-items: center; width: 34px; height: 34px; }
+.cgpt-grid-btn svg, .cgpt-grid-btn img { width: 18px; height: 18px; }
+.cgpt-grid-btn:hover, #cgpt-vault-hdr:hover, .cgpt-dg-hdr:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.cgpt-grid-btn:focus-visible, #cgpt-vault-hdr:focus-visible, .cgpt-dg-hdr:focus-visible, #cgpt-action-bar button:focus-visible {
+  outline: 2px solid #747cec;
+  outline-offset: 2px;
+}
+#cgpt-vault-hdr, .cgpt-dg-hdr { display: flex; align-items: center; gap: 8px; padding: 0 9px; min-height: 34px; width: 100%; text-align: start; }
+.cgpt-dg-hdr { font-size: 11px; font-weight: 600; }
+.cgpt-dg-hdr::before { content: "\25BE"; }
+.cgpt-dg-hdr[aria-expanded="false"]::before { content: "\25B8"; }
 
-/* ---------------------------------------------------------------------------
-   Action buttons
-   --------------------------------------------------------------------------- */
-.cgpt-btn {
-  border:        none;
-  border-radius: 6px;
-  padding:       4px 10px;
-  font-size:     12px;
-  font-weight:   500;
-  cursor:        pointer;
-  transition:    background 0.15s ease;
-  flex-shrink:   0;
-}
-
-.cgpt-btn-neutral {
-  background: rgba(255, 255, 255, 0.1);
-  color:      #ececec;
-}
-.cgpt-btn-neutral:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.cgpt-btn-danger {
-  background: #c0392b;
-  color:      #fff;
-}
-.cgpt-btn-danger:hover {
-  background: #e04a3a;
-}
-
-/* ---------------------------------------------------------------------------
-   Hide keyboard shortcut hint badges in sidebar (Ctrl+K, Ctrl+Shift+O, etc.)
-   These are generic divs whose direct child has aria-label="Control".
-   :has() is supported in Chrome 105+.
-   --------------------------------------------------------------------------- */
-[role="complementary"] *:has(> [aria-label="Control"]) {
-  display: none !important;
-}
-
+a.cgpt-bulk-item { position: relative; overflow: visible; }
+a.cgpt-bulk-item:is(:hover, :focus-within, :has(.cgpt-cb:checked)) { padding-left: 28px !important; }
+#cgpt-action-bar { max-width: 100vw; }

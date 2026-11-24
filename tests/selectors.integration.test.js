@@ -22,7 +22,7 @@ describe('selector compatibility integration', () => {
       <header><span role="button">ChatGPT</span></header>
     </body>`);
     const { document } = dom.window;
-    assert.equal(queryFirst('modelBtn', document).textContent, 'ChatGPT');
+    assert.equal(queryFirst('modelBtn', document), null);
     assert.equal(queryFirst('sidebarRoot', document).tagName, 'ASIDE');
     assert.equal(queryAll('sidebarLink', document).length, 1);
     assert.equal(queryAll('msgBlock', document).length, 2);

@@ -21,8 +21,7 @@ const SELECTORS = {
 
   // Sidebar conversation links
   sidebarLink: [
-    'a[href^="/c/"]',
-    'a[href^="/uc/"]',
+    'a[href^="/c/"], a[href^="/uc/"], a[href^="/g/"][href*="/c/"]',
     'nav a[href^="/c/"]',
     'nav a[href^="/uc/"]',
     'aside a[href^="/c/"]',
@@ -46,23 +45,15 @@ const SELECTORS = {
     'div[class*="message-group"]',
   ],
 
-  // Model selector button
+  // Only explicit model controls are eligible. Generic menus may be chat actions.
   modelBtn: [
     'main button[aria-label*="current model" i]',
-    'main [data-testid*="model" i]',
+    'main [data-testid*="model-switcher" i]',
     'main button[class*="__composer-pill"]',
     'main button[class*="model-switcher" i]',
-    'main button[aria-haspopup="menu"]:not([data-testid])',
-    'main [role="button"][class*="model" i]',
     'button[aria-label*="current model" i]',
-    'button[aria-label*="model" i]',
-    'header button[aria-haspopup="menu"]',
-    'header button[aria-haspopup="dialog"]',
-    'button[aria-haspopup="menu"][id^="radix"]',
-    'button[class*="model-switcher"]',
-    'button[aria-expanded][aria-haspopup="menu"]',
-    'header [role="button"]',
-    'header [data-testid*="model" i]',
+    'header [data-testid*="model-switcher" i]',
+    'button[class*="model-switcher" i]',
   ],
 
   // Header / banner area

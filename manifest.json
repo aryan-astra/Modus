@@ -1,20 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Modus",
-  "version": "3.8.7",
+  "version": "3.9.1",
   "description": "Typing lag fix, bulk sidebar management, model badge, context awareness, encrypted chat vault, and export.",
   "permissions": [
-    "activeTab",
-    "scripting",
-    "webRequest",
-    "storage",
-    "tabs"
-  ],
-  "host_permissions": [
-    "*://chatgpt.com/*",
-    "*://*.chatgpt.com/*",
-    "*://chat.openai.com/*",
-    "*://*.openai.com/*"
+    "storage"
   ],
   "background": {
     "service_worker": "background.js",
@@ -39,14 +29,28 @@
   "content_scripts": [
     {
       "matches": [
-        "*://chatgpt.com/*",
-        "*://*.chatgpt.com/*",
-        "*://chat.openai.com/*",
-        "*://*.openai.com/*"
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
       ],
-      "js": ["content.js"],
-      "css": ["styles.css"],
-      "run_at": "document_idle"
+      "js": [
+        "net-sniffer.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_start"
     }
-  ]
+  ],
+  "minimum_chrome_version": "111"
 }

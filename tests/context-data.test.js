@@ -1,76 +1,79 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContextSnapshot, formatTokenCount } from '../src/context-data.js';
+import { buildContextSnapshot, conversationId, createTurnReader, observedEndpoint, projectResponse } from '../src/context-data.js';
 
-describe('API context data', () => {
-  it('uses conversation API model and usage without inventing a context total', () => {
-    const snapshot = buildContextSnapshot({
-      conversation: {
-        default_model_slug: 'gpt-4o',
-        mapping: {
-          n: {
-            message: {
-              metadata: { usage: { prompt_tokens: 128000, completion_tokens: 0 } },
-            },
-          },
-        },
-      },
-      models: { models: [{ slug: 'gpt-4o', title: 'GPT-4o' }] },
-    });
+const origin = 'https://chatgpt.com';
+const assistant = (model, usage, extra = {}) => ({
+  author: { role: 'assistant' }, recipient: 'all', metadata: { model_slug: model, usage, ...extra },
+});
+const conversation = (data, id = 'chat-a') => projectResponse({ kind: 'conversation', id }, data);
 
-    assert.equal(snapshot.model.slug, 'gpt-4o');
-    assert.equal(snapshot.model.title, 'GPT-4o');
-    assert.equal(snapshot.model.source, 'conversation.default_model_slug');
-    assert.equal(snapshot.context.usedTokens, 128000);
-    assert.equal(snapshot.context.totalTokens, null);
-    assert.equal(snapshot.context.totalSource, 'unavailable');
+describe('observed API metadata', () => {
+  it('scopes observations to allowed same-origin endpoints and methods', () => {
+    assert.deepEqual(observedEndpoint('/backend-api/f/conversation', 'POST', origin), { kind: 'turn' });
+    assert.deepEqual(observedEndpoint('/backend-anon/conversation/chat-a?cache=1', 'GET', origin), { kind: 'conversation', id: 'chat-a' });
+    assert.equal(observedEndpoint('/backend-api/conversation/chat-a', 'PATCH', origin), null);
+    assert.equal(observedEndpoint('/backend-api/auth/session', 'GET', origin), null);
+    assert.equal(observedEndpoint('https://other.example/backend-api/models', 'GET', origin), null);
+    assert.equal(conversationId('/g/g-example/c/WEB:chat-1'), 'WEB:chat-1');
   });
 
-  it('accepts an explicit API context limit and API quota rows', () => {
+  it('keeps response and default models separate, even for a discontinued reply model', () => {
     const snapshot = buildContextSnapshot({
-      conversation: {
-        default_model_slug: 'gpt-5-6',
-        context_window: 262144,
-        mapping: { n: { message: { metadata: { usage: { input_tokens: 4200 } } } } },
-      },
-      models: { models: [{ slug: 'gpt-5-6', title: 'GPT-5.6 Luna' }] },
-      init: {
-        limits_progress: [{ feature_name: 'image_generation', remaining: 7, reset_after: 3600 }],
-        blocked_features: [{ name: 'canvas' }],
-      },
-      account: { accounts: { default: { account: { plan_display_name: 'Free' } } } },
-      images: { daily_upload_limit: 10, remaining: 3, reset_at: '2026-09-24T00:00:00Z' },
+      conversation: conversation({
+        conversation_id: 'chat-a', current_node: 'r', default_model_slug: 'auto',
+        mapping: { r: { message: assistant('retired-model', { input_tokens: 429, output_tokens: 0 }) } },
+      }),
+      models: projectResponse({ kind: 'models' }, { default_model_slug: 'auto', models: [{ slug: 'auto', title: 'Auto', max_tokens: 999 }] }),
     });
-
-    assert.equal(snapshot.context.usedTokens, 4200);
-    assert.equal(snapshot.context.totalTokens, 262144);
-    assert.equal(snapshot.context.totalSource, 'conversation.context_window');
-    assert.deepEqual(snapshot.limits[0], {
-      feature: 'image_generation',
-      remaining: 7,
-      resetAfter: 3600,
-      source: 'conversation_init.limits_progress',
-    });
-    assert.deepEqual(snapshot.uploads, {
-      available: true,
-      limit: 10,
-      remaining: 3,
-      resetAt: '2026-09-24T00:00:00Z',
-      source: 'images.bootstrap',
-    });
-    assert.equal(snapshot.account.plan, 'Free');
-    assert.deepEqual(snapshot.blockedFeatures, ['canvas']);
+    assert.equal(snapshot.model, 'retired-model');
+    assert.equal(snapshot.requested, 'Auto');
+    assert.equal(snapshot.defaultModel, 'Auto');
+    assert.equal(snapshot.used, 429);
+    assert.equal(snapshot.output, 0);
+    assert.equal(snapshot.total, null);
+    assert.equal(snapshot.files, null);
   });
 
-  it('does not treat model max output tokens as a context window', () => {
-    const snapshot = buildContextSnapshot({
-      conversation: { default_model_slug: 'gpt-5-6', mapping: {} },
-      models: { models: [{ slug: 'gpt-5-6', max_tokens: 34834 }] },
+  it('uses the visible active branch and does not borrow usage or files from other replies', () => {
+    const result = conversation({
+      current_node: 'r',
+      mapping: {
+        unrelated: { message: assistant('unrelated', { prompt_tokens: 19 }, { attachments: [{ id: 'unused' }] }) },
+        first: { message: assistant('old', { prompt_tokens: 140 }, { attachments: [{ id: 'first' }] }) },
+        user: { parent: 'first', message: { author: { role: 'user' }, metadata: { attachments: [{ id: 'first' }, { id: 'second' }] } } },
+        r: { parent: 'user', message: assistant('new', { total_tokens: 760 }) },
+      },
     });
+    assert.equal(result.model, 'new');
+    assert.equal(result.used, null);
+    assert.equal(result.files, 2);
+    assert.equal(conversation({ conversation_id: 'wrong', current_node: 'r', mapping: { r: {} } }), null);
+  });
 
-    assert.equal(snapshot.context.totalTokens, null);
-    assert.equal(formatTokenCount(128000), '128k');
-    assert.equal(formatTokenCount(999), '999');
-    assert.equal(formatTokenCount(null), 'Not reported');
+  it('keeps account and quota facts available without inventing chat data', () => {
+    const init = projectResponse({ kind: 'init' }, { limits_progress: [{ feature_name: 'images', remaining: 0, reset_after: 3600 }] });
+    const images = projectResponse({ kind: 'images' }, { remaining: 5, images_count: 8 });
+    const snapshot = buildContextSnapshot({ init, images, models: { defaultModel: 'auto' } });
+    assert.equal(snapshot.model, null);
+    assert.equal(snapshot.used, null);
+    assert.equal(snapshot.defaultModel, 'auto');
+    assert.deepEqual(snapshot.uploads, { limit: null, remaining: null, reset: null });
+    assert.deepEqual(snapshot.limits, [{ feature: 'images', remaining: 0, reset: 3600 }]);
+  });
+
+  it('projects only assistant model and usage from streaming metadata patches', () => {
+    const read = createTurnReader();
+    assert.deepEqual(read({ conversation_id: 'chat-a', message: { ...assistant('reply-model'), id: 'r' } }), {
+      id: 'chat-a', facts: { replyId: 'r', model: 'reply-model', used: null, output: null, total: null },
+    });
+    assert.equal(read({ p: '/message/content/parts/0', o: 'append', v: 'private reply' }), null);
+    assert.equal(read({ v: [
+      { p: '/message/metadata/usage/prompt_tokens', o: 'replace', v: 25 },
+      { p: '/message/metadata/usage/output_tokens', o: 'add', v: 0 },
+      { p: '/message/metadata/context_window_tokens', o: 'replace', v: 40 },
+    ] }).facts.total, 40);
+    assert.equal(read({ message: { author: { role: 'tool' }, metadata: { model_slug: 'tool-model' } } }), null);
+    assert.equal(read({ p: '/message/metadata/model_slug', o: 'replace', v: 'other' }), null);
   });
 });

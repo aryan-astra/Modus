@@ -26,7 +26,7 @@ function ingestObservation(event) {
     const count = item.data?.count;
     if (!Number.isSafeInteger(count) || count <= traffic) return;
     traffic = count;
-    if (traffic === 1 || !document.getElementById('cgpt-ctx-popover')?.hidden) scheduleInspector();
+    if (traffic === 1) scheduleInspector();
     return;
   }
 
@@ -75,6 +75,7 @@ function observedConversation(id) {
   return {
     data,
     limits: reply?.limits,
+    limitsAt: reply?.limits ? turn.at : null,
     at: data.model || data.used !== null || detail ? turn.at : null,
     status: turn.phase === 'end' ? 'ready' : 'streaming',
   };
@@ -87,7 +88,13 @@ function getInspectorSnapshot() {
   if (chat.limits) result.init = {
     ...result.init, ...chat.limits, fileSizeMb: chat.limits.fileSizeMb ?? result.init?.fileSizeMb,
   };
-  return { ...buildContextSnapshot(result), at: chat.at, status: chat.status ?? 'waiting' };
+  return {
+    ...buildContextSnapshot(result),
+    status: chat.status ?? 'waiting',
+    at: chat.at,
+    limitsAt: chat.limitsAt ?? observations.get('init:')?.at,
+    uploadsAt: observations.get('images:')?.at,
+  };
 }
 
 window.addEventListener('message', ingestObservation);
@@ -184,10 +191,62 @@ function renderInspector() {
   positionInspector(inspector);
 }
 
-function resetLabel(value) {
-  if (typeof value === 'number') return `reset interval ${value.toLocaleString()} s`;
-  if (value) return `resets ${new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}`;
-  return '';
+function resetLabel(value, observedAt) {
+  const at = typeof value === 'number' && observedAt ? observedAt + value * 1000
+    : typeof value === 'string' ? Date.parse(value) : null;
+  if (at === null || !Number.isFinite(at)) return '';
+  const reset = new Date(at);
+  const today = new Date();
+  const sameDay = reset.toDateString() === today.toDateString();
+  return `Resets ${reset.toLocaleString(undefined, sameDay ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' })}`;
+}
+
+function usageRing(percent, label, detail) {
+  const ring = document.createElement('span');
+  ring.className = 'cgpt-usage-ring';
+  if (percent != null) {
+    ring.dataset.known = '';
+    ring.style.setProperty('--cgpt-progress', `${Math.min(100, Math.max(0, percent))}%`);
+  }
+  ring.tabIndex = 0;
+  ring.setAttribute('role', 'img');
+  ring.setAttribute('aria-label', detail);
+  const center = document.createElement('span');
+  center.textContent = label;
+  center.setAttribute('aria-hidden', 'true');
+  const tip = document.createElement('span');
+  tip.className = 'cgpt-usage-tip';
+  tip.setAttribute('aria-hidden', 'true');
+  tip.textContent = detail;
+  ring.append(center, tip);
+  return ring;
+}
+
+function quotaRow(name, data, observedAt) {
+  const { remaining, used, total, percent } = data;
+  const consumed = used ?? (total != null && remaining != null && remaining <= total ? total - remaining : null);
+  const fraction = percent ?? (consumed != null && total > 0 ? Math.round(consumed / total * 100) : null);
+  const detail = [
+    remaining == null ? null : `${remaining} remaining`,
+    consumed == null ? null : `${consumed} used`,
+    total == null ? null : `${total} total`,
+  ].filter(Boolean).join(' \u00B7 ');
+  const reset = resetLabel(data.reset, observedAt);
+  if (fraction == null && !detail && !reset) return null;
+
+  const row = document.createElement('div');
+  row.className = 'cgpt-quota-row';
+  row.append(usageRing(fraction, fraction != null ? `${Math.round(fraction)}%` : remaining ?? '\u2013',
+    `${name}: ${[fraction != null ? `${fraction}% used` : null, detail, reset].filter(Boolean).join(' \u00B7 ')}`));
+  const text = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = name;
+  const sub = document.createElement('span');
+  sub.textContent = fraction == null && remaining != null
+    ? [`${remaining} left`, reset].filter(Boolean).join(' \u00B7 ') : reset;
+  text.append(title, sub);
+  row.append(text);
+  return row;
 }
 
 function inspectorRows(rows) {
@@ -231,12 +290,13 @@ function formatFeature(feature) {
 
 function renderInspectorDetails(panel, snapshot) {
   const previous = new Set([...panel.querySelectorAll('details[open]')].map(details => details.dataset.group));
+  const first = !panel.querySelector('header');
   const focus = document.activeElement?.closest?.('#cgpt-ctx-popover summary, #cgpt-ctx-popover button');
   const lastControl = focus?.closest('details')?.dataset.group || focus?.id;
   const header = document.createElement('header');
   const heading = document.createElement('h2');
   heading.id = 'cgpt-activity-heading';
-  heading.textContent = 'Chat activity';
+  heading.textContent = 'Activity';
   const close = document.createElement('button');
   close.id = 'cgpt-activity-close';
   close.type = 'button';
@@ -248,88 +308,73 @@ function renderInspectorDetails(panel, snapshot) {
   panel.replaceChildren(header);
 
   const tokens = value => value == null ? null : formatTokenCount(value);
-  const hasUsage = snapshot.used != null || snapshot.output != null;
   const section = document.createElement('section');
   section.className = 'cgpt-activity-summary';
-  if (_s.modelBadge && snapshot.model) {
-    const label = document.createElement('p');
-    label.className = 'cgpt-activity-caption';
-    label.textContent = 'Response model';
-    const model = document.createElement('p');
-    model.className = 'cgpt-activity-model';
-    model.textContent = snapshot.model;
-    section.append(label, model);
-  }
+  const label = document.createElement('div');
+  const primary = document.createElement('strong');
+  primary.textContent = _s.modelBadge && snapshot.model ? snapshot.model : 'Context';
+  const usage = document.createElement('p');
+  let summary = '';
   if (_s.contextBar) {
-    const measure = inspectorRows([
-      ['Input tokens', tokens(snapshot.used)],
-      ['Output tokens', tokens(snapshot.output)],
-      ['Context window', tokens(snapshot.total)],
-    ]);
-    if (measure.children.length) {
-      measure.className = 'cgpt-activity-metrics';
-      section.append(measure);
-    }
-    if (snapshot.used != null && snapshot.total != null) {
-      const percentage = Math.round(snapshot.used / snapshot.total * 100);
-      const usage = document.createElement('div');
-      usage.className = 'cgpt-activity-usage';
-      const meter = document.createElement('progress');
-      meter.max = 100;
-      meter.value = Math.min(100, percentage);
-      meter.setAttribute('aria-label', 'Context window used');
-      const label = document.createElement('span');
-      label.textContent = `${percentage}% used`;
-      usage.append(meter, label);
-      section.append(usage);
+    summary = [
+      snapshot.used == null ? null : `${tokens(snapshot.used)} input`,
+      snapshot.output == null ? null : `${tokens(snapshot.output)} output`,
+      snapshot.total == null ? null : `${tokens(snapshot.total)} window`,
+    ].filter(Boolean).join(' \u00B7 ');
+    if (!summary) {
+      summary = snapshot.status === 'streaming' ? 'Reading reply\u2026'
+        : snapshot.status === 'waiting' ? 'Waiting for a reply' : 'Token counts unavailable';
     }
   }
-  const context = inspectorRows([['Conversation default', snapshot.requested], ['Attachments', tokens(snapshot.files)]]);
-  if (context.children.length) section.append(context);
-  const contextNote = snapshot.status === 'streaming' ? 'Reading the current reply.'
-    : snapshot.status === 'waiting' ? 'Waiting for a conversation response from ChatGPT.'
-    : _s.contextBar && !hasUsage ? 'ChatGPT did not report token usage for this reply.'
-    : null;
-  if (contextNote) {
-    const note = document.createElement('p');
-    note.className = 'cgpt-inspector-note';
-    note.textContent = contextNote;
-    section.append(note);
+  usage.textContent = summary;
+  label.append(primary);
+  if (summary) label.append(usage);
+  if (_s.contextBar && snapshot.used != null && snapshot.total > 0) {
+    const percentage = Math.round(snapshot.used / snapshot.total * 100);
+    section.append(usageRing(percentage, `${percentage}%`, `Context: ${percentage}% used \u00B7 ${summary}`));
   }
-  if (section.children.length) panel.append(section);
+  section.append(label);
+  panel.append(section);
 
-  appendInspectorDetails(panel, 'Account', [
+  const quotas = [
+    ...(snapshot.uploads ? [{ ...snapshot.uploads, total: snapshot.uploads.limit ?? snapshot.uploads.total, feature: 'Uploads', observedAt: snapshot.uploadsAt }] : []),
+    ...snapshot.limits.map(row => ({ ...row, observedAt: snapshot.limitsAt })),
+  ].map(row => quotaRow(formatFeature(row.feature), row, row.observedAt)).filter(Boolean);
+  if (quotas.length) {
+    const limits = document.createElement('details');
+    limits.dataset.group = 'Limits';
+    limits.open = first || previous.has('Limits');
+    const disclosure = document.createElement('summary');
+    disclosure.textContent = 'Limits';
+    disclosure.insertAdjacentHTML('beforeend', modusIcon('chevron'));
+    limits.append(disclosure, ...quotas);
+    panel.append(limits);
+  }
+
+  appendInspectorDetails(panel, 'Details', [
     ['Plan', snapshot.plan],
-    ['Default model', snapshot.defaultModel],
+    ['Account default', snapshot.defaultModel],
+    ['Conversation default', snapshot.requested],
+    ['Attachments', tokens(snapshot.files)],
+    ['Max attachment size', snapshot.fileSizeMb == null ? null : `${snapshot.fileSizeMb} MB`],
     ['Memory', snapshot.memory?.enabled == null ? null : snapshot.memory.enabled ? 'On' : 'Off'],
     ['Saved memories', tokens(snapshot.memory?.count)],
     ['Custom instructions', snapshot.instructions?.enabled == null ? null : snapshot.instructions.enabled ? 'On' : 'Off'],
+    ['Blocked features', snapshot.blocked.length ? snapshot.blocked.map(formatFeature).join(', ') : null],
+    ['Responses observed', tokens(traffic || null)],
   ], snapshot.plan, previous);
-  const limits = snapshot.limits.map(({ feature, remaining, reset }) => [
-    formatFeature(feature),
-    [remaining == null ? null : `${remaining} remaining`, resetLabel(reset)].filter(Boolean).join(' \u00B7 '),
-  ]);
-  if (snapshot.uploads) {
-    const { remaining, limit, reset } = snapshot.uploads;
-    limits.unshift(['Uploads', [remaining == null ? null : `${remaining} remaining`, limit == null ? null : `${limit} limit`, resetLabel(reset)].filter(Boolean).join(' \u00B7 ')]);
-  }
-  if (snapshot.fileSizeMb != null) limits.unshift(['Max attachment size', `${snapshot.fileSizeMb} MB`]);
-  if (snapshot.blocked.length) limits.push(['Blocked features', snapshot.blocked.map(formatFeature).join(', ')]);
-  appendInspectorDetails(panel, 'Limits', limits, null, previous);
 
-  const footer = document.createElement('footer');
-  footer.className = 'cgpt-inspector-footer';
-  const observed = document.createElement('p');
-  observed.textContent = traffic ? `${traffic.toLocaleString()} API response${traffic === 1 ? '' : 's'} observed` : 'Listening for API responses';
-  footer.append(observed);
   if (conversationId(location.pathname)) {
-    const exportButton = selectionButton('Export chat', 'download', exportCurrentChat);
-    exportButton.id = 'cgpt-activity-export';
-    footer.append(exportButton);
+    const footer = document.createElement('footer');
+    footer.className = 'cgpt-inspector-footer';
+    const button = selectionButton('Export chat', 'download', exportCurrentChat);
+    button.id = 'cgpt-activity-export';
+    footer.append(button);
+    panel.append(footer);
   }
-  panel.append(footer);
   if (lastControl) {
-    const restored = document.getElementById(lastControl) || [...panel.querySelectorAll('details')].find(details => details.dataset.group === lastControl)?.querySelector('summary');
+    const restored = document.getElementById(lastControl) ||
+      [...panel.querySelectorAll('details')].find(details => details.dataset.group === lastControl)?.querySelector('summary');
     restored?.focus({ preventScroll: true });
   }
 }

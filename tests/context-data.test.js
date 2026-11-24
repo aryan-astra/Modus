@@ -123,4 +123,15 @@ describe('observed API metadata', () => {
     assert.equal(read({ message: { author: { role: 'tool' }, metadata: { model_slug: 'tool-model' } } }), null);
     assert.equal(read({ p: '/message/metadata/model_slug', o: 'replace', v: 'other' }), null);
   });
+  it('keeps absolute resets and preserves a cap only when the API reports one', () => {
+    const observed = projectResponse({ kind: 'init' }, { limits_progress: [
+      { feature_name: 'images', remaining: 4, limit: 10, reset_at: 1_800_000_000 },
+      { feature_name: 'uploads', remaining: 2, reset_after: 3600 },
+    ] });
+    assert.deepEqual(observed.limits[0], {
+      feature: 'images', remaining: 4, total: 10, reset: new Date(1_800_000_000_000).toISOString(),
+    });
+    assert.deepEqual(observed.limits[1], { feature: 'uploads', remaining: 2, reset: 3600 });
+  });
+
 });

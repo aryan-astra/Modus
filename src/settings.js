@@ -6,7 +6,7 @@ export const DEFAULT_SETTINGS = {
   contextBar: true,
   contextWarning: false,
   dateGroups: false,
-  alphaMode: false,
+  saveTranscripts: false,
 };
 
 export async function loadSettings() {

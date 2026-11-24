@@ -3,21 +3,20 @@
 // ===========================================================================
 // Modular architecture:
 //   src/compat/selectors.js  — centralized DOM selector strategies
-//   src/crypto.js            — AES-GCM-256 encryption via Web Crypto API
 //   src/chatlog.js           — incremental DOM-based message logging
 //   src/export.js            — export in MD/TXT/JSON/PDF + context package
 //   src/content.js           — this file: orchestrator + feature implementations
 // ===========================================================================
 
 import { queryAll, extractId, findSidebarRoot } from './compat/selectors.js';
-import { encrypt, decrypt, isEncrypted, b64Decode, hashPin } from './crypto.js';
+import { setupTitleRename } from './rename.js';
 import { modusIcon } from './ui-icons.js';
 import { conversationId } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings } from './settings.js';
-import { scanAndLog, clearLog, exportLog } from './chatlog.js';
+import { scanAndLog, exportLog } from './chatlog.js';
 import {
-  extractFromDOM, getTranscriptEntries,
+  extractFromDOM,
   toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
   downloadBlob, printHtml,
 } from './export.js';
@@ -70,83 +69,26 @@ async function _storeSet(values) {
 // ---------------------------------------------------------------------------
 // FEATURE 1 — Typing Lag Fix (content-visibility virtualization)
 // ---------------------------------------------------------------------------
-let _msgObs = null;
-const _msgH = new WeakMap();
-let _vHideQ = [];
-let _vShowQ = [];
-let _vTick = false;
-
-function _vFlush() {
-  const observer = _msgObs;
-  _vTick = false;
-  const hides = _vHideQ.splice(0);
-  const shows = _vShowQ.splice(0);
-
-  hides.forEach(el => {
-    if (!_msgH.has(el)) {
-      const h = el.getBoundingClientRect().height;
-      _msgH.set(el, h > 20 ? h : 120);
-    }
-  });
-
-  requestAnimationFrame(() => {
-    if (!observer || observer !== _msgObs) return;
-    hides.forEach(el => {
-      if (el.dataset.cgptV) return;
-      el.style.contentVisibility = 'auto';
-      el.style.containIntrinsicBlockSize = _msgH.get(el) + 'px';
-      el.dataset.cgptV = '1';
-    });
-    shows.forEach(el => {
-      if (!el.dataset.cgptV) return;
-      el.style.contentVisibility = '';
-      el.style.containIntrinsicBlockSize = '';
-      delete el.dataset.cgptV;
-      requestAnimationFrame(() => {
-        if (!el.dataset.cgptV) {
-          const h = el.getBoundingClientRect().height;
-          if (h > 20) _msgH.set(el, h);
-        }
-      });
-    });
-  });
-}
-
 function setupVirtualization() {
-  if (_msgObs) return;
-  _msgObs = new IntersectionObserver(entries => {
-    entries.forEach(entry => {
-      const el = entry.target;
-      if (!entry.isIntersecting) { if (!el.dataset.cgptV) _vHideQ.push(el); }
-      else                       { if (el.dataset.cgptV)  _vShowQ.push(el); }
-    });
-    if ((_vHideQ.length || _vShowQ.length) && !_vTick) {
-      _vTick = true;
-      queueMicrotask(_vFlush);
-    }
-  }, { rootMargin: '200px', threshold: 0 });
   observeMessages();
 }
 
 function teardownVirtualization() {
-  if (_msgObs) { _msgObs.disconnect(); _msgObs = null; }
-  _vHideQ = []; _vShowQ = []; _vTick = false;
-  document.querySelectorAll('[data-cgpt-v], [data-cgpt-v-obs]').forEach(el => {
-    el.style.contentVisibility = '';
-    el.style.containIntrinsicBlockSize = '';
-    delete el.dataset.cgptV;
-    delete el.dataset.cgptVObs;
-  });
+  document.querySelectorAll('[data-cgpt-lite-turn]').forEach(turn => delete turn.dataset.cgptLiteTurn);
 }
 
 function observeMessages() {
-  if (!_msgObs) return;
-  queryAll('msgBlock').forEach(el => {
-    if (!el.dataset.cgptVObs) {
-      el.dataset.cgptVObs = '1';
-      _msgObs.observe(el);
-    }
-  });
+  if (!_s.lagFix) return;
+  const transcript = document.querySelector('[role="region"][aria-label="Conversation"], main');
+  if (!transcript || transcript.querySelector('[data-virtualized-turn]')) return;
+  const messages = queryAll('msgBlock', transcript);
+  if (messages.length < 24) return;
+  // Let the browser size and paint older legacy turns when they approach
+  // the viewport. ChatGPT's native virtualizer owns modern transcripts.
+  for (let i = 0; i < messages.length - 12; i++) {
+    const message = messages[i];
+    if (!message.dataset.cgptLiteTurn) message.dataset.cgptLiteTurn = '1';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -154,17 +96,7 @@ function observeMessages() {
 // ---------------------------------------------------------------------------
 let _selectedIds = new Set();
 let _lastCb = null;
-let _lockedIds = new Set();
-let _encryptedIds = new Set();
-let _vaultOpen = false;
-let _vaultTimer = 0;
-let _vaultPassphrase = '';
-let _vaultRecords = new Map();
-let _vaultLoadPromise = null;
-let _vaultSavePromise = Promise.resolve();
-let _vaultDecryptObserver = null;
-let _vaultScanTimer = 0;
-const VAULT_TRANSCRIPT_KEY = 'cgpt_vault_transcripts_v1';
+const previouslyEncrypted = new Set();
 const ID_ALIAS_KEY = 'cgpt_id_aliases';
 const PENDING_ID_KEY = 'cgpt_pending_conversation';
 let _idAliases = new Map();
@@ -223,26 +155,8 @@ function _reconcilePendingId() {
 function _migrateChatId(oldId, newId) {
   if (!oldId || !newId || oldId === newId) return;
   _idAliases.set(oldId, newId);
-  for (const set of [_selectedIds, _lockedIds, _encryptedIds]) {
-    if (set.delete(oldId)) set.add(newId);
-  }
-  if (_vaultRecords.has(oldId)) {
-    if (!_vaultRecords.has(newId)) _vaultRecords.set(newId, _vaultRecords.get(oldId));
-    _vaultRecords.delete(oldId);
-  }
-  _storeGet(['cgpt_locked_ids', 'cgpt_encrypted_ids', VAULT_TRANSCRIPT_KEY, ID_ALIAS_KEY]).then(async data => {
-    const aliases = { ...(data[ID_ALIAS_KEY] || {}), [oldId]: newId };
-    const locked = new Set(data.cgpt_locked_ids || []);
-    const encrypted = new Set(data.cgpt_encrypted_ids || []);
-    if (locked.delete(oldId)) locked.add(newId);
-    if (encrypted.delete(oldId)) encrypted.add(newId);
-    const records = data[VAULT_TRANSCRIPT_KEY] || {};
-    if (records[oldId]) {
-      if (!records[newId]) records[newId] = records[oldId];
-      delete records[oldId];
-    }
-    await _storeSet({ cgpt_locked_ids: [...locked], cgpt_encrypted_ids: [...encrypted], [ID_ALIAS_KEY]: aliases, [VAULT_TRANSCRIPT_KEY]: records });
-  }).catch(() => {});
+  if (_selectedIds.delete(oldId)) _selectedIds.add(newId);
+  return _storeSet({ [ID_ALIAS_KEY]: Object.fromEntries(_idAliases) }).catch(() => {});
 }
 
 const selectionInputs = new WeakMap();
@@ -272,13 +186,6 @@ function injectCheckboxes() {
         existingCb.dataset.index = idx;
         existingCb.checked = _selectedIds.has(chatId);
       }
-      const existingIcon = link.querySelector('.cgpt-lock-icon');
-      if (existingIcon) {
-        existingIcon.classList.toggle('cgpt-is-locked', _lockedIds.has(chatId));
-        existingIcon.classList.toggle('cgpt-is-encrypted', _encryptedIds.has(chatId));
-        existingIcon.title = _encryptedIds.has(chatId) ? 'Encrypted' : (_lockedIds.has(chatId) ? 'Hidden' : '');
-      }
-      link.style.setProperty('display', _s.alphaMode && _lockedIds.has(chatId) && !_vaultOpen ? 'none' : '', 'important');
       return;
     }
 
@@ -330,20 +237,7 @@ function injectCheckboxes() {
       link.prepend(select);
     }
 
-    if (_s.alphaMode && _lockedIds.has(chatId)) {
-      link.dataset.cgptLocked = '1';
-      if (_encryptedIds.has(chatId)) link.dataset.cgptEncrypted = '1';
-      if (!_vaultOpen) link.style.setProperty('display', 'none', 'important');
-    }
-    if (_s.alphaMode) {
-      _ensureLockCss();
-      const lkBtn = document.createElement('span'); lkBtn.className = 'cgpt-lock-icon';
-      lkBtn.title = _encryptedIds.has(chatId) ? 'Encrypted' : (_lockedIds.has(chatId) ? 'Hidden' : '');
-      lkBtn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M18 10h-1V7a5 5 0 0 0-10 0v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-6 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-7H9V7a3 3 0 0 1 6 0v3z"/></svg>`;
-      if (_lockedIds.has(chatId)) lkBtn.classList.add('cgpt-is-locked');
-      if (_encryptedIds.has(chatId)) lkBtn.classList.add('cgpt-is-encrypted');
-      link.appendChild(lkBtn);
-    }
+
   });
 }
 
@@ -382,9 +276,7 @@ function _renderActionBar() {
     actions.className = 'cgpt-selection-actions';
     const exportButton = selectionButton('Export', 'download', () => _showExportModal([..._selectedIds]), 'cgpt-is-primary');
     exportButton.id = 'cgpt-exp-btn';
-    const lock = selectionButton('Lock', 'lock', () => _bulkLock().catch(error => console.error('[Modus] Vault update failed:', error.message)));
-    lock.id = 'cgpt-lock-btn';
-    actions.append(exportButton, lock, selectionButton('Archive', 'archive', () => _bulkAction('archive')),
+    actions.append(exportButton, selectionButton('Archive', 'archive', () => _bulkAction('archive')),
       selectionButton('Delete', 'trash', () => _bulkAction('delete'), 'cgpt-is-danger'));
     bar.append(summary, actions);
     document.body.appendChild(bar);
@@ -392,11 +284,7 @@ function _renderActionBar() {
   const nav = _getHistoryNav()?.getBoundingClientRect();
   if (nav?.width) bar.style.setProperty('--cgpt-selection-width', `${Math.round(nav.width)}px`);
   if (!_bulkRunning) bar.querySelector('#cgpt-count').textContent = `${_selectedIds.size} selected`;
-  const lock = bar.querySelector('#cgpt-lock-btn');
-  const unlock = [..._selectedIds].every(id => _lockedIds.has(id));
-  lock.hidden = !_s.alphaMode;
-  lock.querySelector('span').textContent = unlock ? 'Unlock' : 'Lock';
-  lock.querySelector('svg').outerHTML = modusIcon(unlock ? 'unlock' : 'lock');
+
 }
 
 // Bulk actions use the native controls for chats already visible in the sidebar.
@@ -440,7 +328,7 @@ async function _waitForControl(find, timeout = 2500) {
 }
 
 function _findChatActions(link) {
-  for (let row = link; row && (row === link || row.querySelectorAll('a[data-cgpt-id]').length === 1); row = row.parentElement) {
+  for (let row = link; row && (row === link || queryAll('sidebarLink', row).length === 1); row = row.parentElement) {
     const trigger = row.querySelector('button[aria-label="Chat actions"], button[data-testid="history-item-options"], button[data-testid*="conversation-options"]');
     if (trigger) return trigger;
   }
@@ -581,6 +469,11 @@ function _sidebarRow(element) {
 
 function _clearCompactSidebar() {
   exploreObserver?.disconnect();
+  for (const menu of document.querySelectorAll('[data-modus-explore-menu]')) {
+    delete menu.dataset.modusExploreMenu;
+    menu.style.removeProperty('--modus-menu-left');
+    menu.style.removeProperty('--modus-menu-top');
+  }
   document.getElementById('cgpt-icon-grid')?.remove();
   for (const { row, native, name, tabindex, ariaHidden } of compactSources) {
     delete row.dataset.cgptGridHidden;
@@ -598,9 +491,24 @@ function _connectExploreShortcut(button, native) {
   const synchronize = () => {
     const expanded = native.getAttribute('aria-expanded') === 'true';
     button.setAttribute('aria-expanded', String(expanded));
-    const menu = native.getAttribute('aria-controls');
-    if (menu && expanded) button.setAttribute('aria-controls', menu);
-    if (!expanded) {
+    const id = native.getAttribute('aria-controls');
+    if (id && expanded) {
+      button.setAttribute('aria-controls', id);
+      requestAnimationFrame(() => {
+        const menu = document.getElementById(id);
+        if (!menu || native.getAttribute('aria-expanded') !== 'true') return;
+        const positioned = menu.closest('[data-radix-popper-content-wrapper]') || menu;
+        const sidebar = _getHistoryNav()?.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        const width = positioned.getBoundingClientRect().width || 160;
+        const leftEdge = Math.max(8, (sidebar?.left ?? 0) + 8);
+        const rightEdge = Math.min(innerWidth, sidebar?.right || innerWidth) - width - 8;
+        const left = Math.max(leftEdge, Math.min(rect.left + (rect.width - width) / 2, rightEdge));
+        positioned.dataset.modusExploreMenu = '1';
+        positioned.style.setProperty('--modus-menu-left', `${Math.round(left)}px`);
+        positioned.style.setProperty('--modus-menu-top', `${Math.round(rect.bottom + 5)}px`);
+      });
+    } else {
       button.removeAttribute('aria-controls');
       requestAnimationFrame(() => { if (document.activeElement === native) button.focus(); });
     }
@@ -717,7 +625,17 @@ function setupDateGroups() {
   for (const link of queryAll('sidebarLink', nav)) {
     const date = conversationDates.get(extractId(link.getAttribute('href')));
     const bucket = date ? _bucket(date.time) : null;
-    const row = link.parentElement?.querySelector('[aria-label="Chat actions"]') ? link.parentElement : _sidebarRow(link);
+    const actions = _findChatActions(link);
+    let row = _sidebarRow(link);
+    if (actions) {
+      for (let candidate = link.parentElement; candidate && candidate !== nav; candidate = candidate.parentElement) {
+        if (!candidate.contains(actions)) continue;
+        row = candidate;
+        break;
+      }
+    } else if (row === link && link.parentElement?.classList.contains('cgpt-select-row')) {
+      row = link.parentElement;
+    }
     row.classList.toggle('cgpt-dg-hidden', Boolean(bucket && collapsedDates.has(bucket)));
     if (!bucket) continue;
     if (!groups.has(bucket)) groups.set(bucket, row);
@@ -733,7 +651,8 @@ function setupDateGroups() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'cgpt-dg-hdr';
-    button.textContent = bucket;
+    button.innerHTML = modusIcon('chevron');
+    button.append(document.createTextNode(bucket));
     button.setAttribute('aria-expanded', String(!collapsedDates.has(bucket)));
     button.onclick = () => {
       if (!collapsedDates.delete(bucket)) collapsedDates.add(bucket);
@@ -751,447 +670,12 @@ function teardownDateGroups() {
   document.querySelectorAll('.cgpt-dg-hidden').forEach(el => el.classList.remove('cgpt-dg-hidden'));
 }
 
-// ---------------------------------------------------------------------------
-// FEATURE 9 — Chat Vault (PIN-protected locked chats)
-// ---------------------------------------------------------------------------
-function _ensureLockCss() {
-  if (document.getElementById('cgpt-lock-css')) return;
-  const s = document.createElement('style'); s.id = 'cgpt-lock-css';
-  s.textContent = `
-    .cgpt-lock-icon{position:absolute;right:34px;top:50%;transform:translateY(-50%);
-      display:flex;align-items:center;justify-content:center;
-      width:18px;height:18px;border-radius:4px;
-      opacity:0;pointer-events:none;
-      transition:opacity .12s;z-index:100;color:#f59e0b;}
-    .cgpt-lock-icon.cgpt-is-locked{opacity:1 !important;}
-    .cgpt-lock-icon.cgpt-is-encrypted{opacity:1 !important;color:#3b82f6 !important;}`;
-  document.head.appendChild(s);
-}
-
 function _findChatLink(id) {
+  const nav = _getHistoryNav();
+  if (!nav) return null;
   const resolved = _resolveChatId(id) || id;
-  return [...document.querySelectorAll('a[data-cgpt-id]')].find(link => link.dataset.cgptId === resolved || link.dataset.cgptId === id) || null;
-}
-
-function _ensureLockIcon(link, id) {
-  let icon = link.querySelector('.cgpt-lock-icon');
-  if (!icon) {
-    icon = document.createElement('span');
-    icon.className = 'cgpt-lock-icon';
-    icon.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M18 10h-1V7a5 5 0 0 0-10 0v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-6 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>`;
-    link.appendChild(icon);
-  }
-  icon.classList.toggle('cgpt-is-locked', _lockedIds.has(id));
-  icon.classList.toggle('cgpt-is-encrypted', _encryptedIds.has(id));
-  icon.title = _encryptedIds.has(id) ? 'Encrypted' : (_lockedIds.has(id) ? 'Hidden' : '');
-  return icon;
-}
-
-function _vaultMessageId(el, role, text) {
-  const explicit = el?.getAttribute('data-message-id') || el?.getAttribute('data-chatgpt-search-unit-key') || el?.getAttribute('id') || '';
-  if (explicit) return `${role}:${explicit}`;
-  let hash = 2166136261;
-  for (const char of text) {
-    hash ^= char.codePointAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `${role}:h${(hash >>> 0).toString(16)}`;
-}
-
-async function _loadVaultRecords() {
-  if (_vaultLoadPromise) return _vaultLoadPromise;
-  _vaultLoadPromise = _storeGet([VAULT_TRANSCRIPT_KEY]).then(data => {
-    const stored = data[VAULT_TRANSCRIPT_KEY] || {};
-    _vaultRecords = new Map(Object.entries(stored).map(([chatId, records]) => [chatId, Array.isArray(records) ? records : []]));
-    return _vaultRecords;
-  });
-  return _vaultLoadPromise;
-}
-
-async function _persistVaultRecords() {
-  _vaultSavePromise = _vaultSavePromise.catch(() => {}).then(() => _storeSet({
-    [VAULT_TRANSCRIPT_KEY]: Object.fromEntries(_vaultRecords),
-  }));
-  return _vaultSavePromise;
-}
-
-async function _recordVaultMessage(chatId, role, text, element) {
-  if (!chatId || !_vaultPassphrase || !_s.alphaMode || !_encryptedIds.has(chatId) || !text) return;
-  await _loadVaultRecords();
-  const records = _vaultRecords.get(chatId) || [];
-  const id = _vaultMessageId(element, role, text);
-  const now = Date.now();
-  const existing = records.find(record => record.id === id);
-  const passphrase = _vaultPassphrase;
-  if (!passphrase || !_encryptedIds.has(chatId)) return;
-  if (existing?.cipher && await decrypt(existing.cipher, passphrase) === text) return;
-  const cipher = await encrypt(text, passphrase);
-  if (!_encryptedIds.has(chatId)) return;
-  if (existing) {
-    existing.cipher = cipher;
-    existing.updatedAt = now;
-  } else {
-    records.push({ id, role, cipher, createdAt: now, updatedAt: now });
-  }
-  _vaultRecords.set(chatId, records.slice(-1000));
-  await _persistVaultRecords();
-}
-
-async function _decryptVaultMessages(chatId) {
-  await _loadVaultRecords();
-  const output = [];
-  for (const record of _vaultRecords.get(chatId) || []) {
-    const text = isEncrypted(record.cipher) ? await decrypt(record.cipher, _vaultPassphrase) : b64Decode(record.cipher);
-    if (text != null) output.push({ role: record.role, text });
-  }
-  return output;
-}
-
-async function _scanVaultMessages(chatId) {
-  if (!chatId || !_vaultPassphrase || !_encryptedIds.has(chatId)) return;
-  if (chatId !== _chatIdFromPath()) return;
-  for (const { role, text, element } of getTranscriptEntries()) {
-    if (chatId !== _chatIdFromPath()) return;
-    await _recordVaultMessage(chatId, role, text, element);
-  }
-}
-
-function _setupDecryptObserver() {
-  if (_vaultDecryptObserver || !_vaultPassphrase) return;
-  const target = document.querySelector('main') || document.body;
-  const schedule = () => {
-    clearTimeout(_vaultScanTimer);
-    _vaultScanTimer = setTimeout(() => { _scanVaultMessages(_chatIdFromPath()).catch(console.error); }, 180);
-  };
-  _vaultDecryptObserver = new MutationObserver(schedule);
-  _vaultDecryptObserver.observe(target, { childList: true, subtree: true, characterData: true });
-  _scanVaultMessages(_chatIdFromPath()).catch(console.error);
-}
-
-function _teardownDecryptObserver() {
-  clearTimeout(_vaultScanTimer);
-  _vaultDecryptObserver?.disconnect();
-  _vaultDecryptObserver = null;
-}
-
-function _vaultModeModal(count) {
-  return new Promise(resolve => {
-    const dark = isDark();
-    const overlay = document.createElement('div');
-    Object.assign(overlay.style, { position: 'fixed', inset: '0', background: 'rgba(0,0,0,.65)', zIndex: '1000002', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'inherit' });
-    const box = document.createElement('div');
-    Object.assign(box.style, { background: dark ? '#1a1a1e' : '#fff', color: dark ? '#ececec' : '#111', borderRadius: '18px', padding: '26px', width: 'min(390px,92vw)', boxShadow: '0 24px 64px rgba(0,0,0,.55)', display: 'flex', flexDirection: 'column', gap: '13px' });
-    const title = document.createElement('div');
-    title.style.cssText = 'font-weight:700;font-size:15px';
-    title.textContent = `Lock ${count} chat${count === 1 ? '' : 's'}`;
-    const subtitle = document.createElement('div');
-    subtitle.style.cssText = 'font-size:11.5px;opacity:.45;margin-top:-5px';
-    subtitle.textContent = 'Choose how this chat should be protected.';
-    const options = [
-      { id: 'hide', label: 'Hide only', description: 'Hide the chat behind your vault PIN. ChatGPT still stores the messages normally.', badge: null },
-      { id: 'encrypt', label: 'Encrypt local copy + Hide', description: 'Encrypt extension transcript copies with AES-GCM. ChatGPT still receives normal messages.', badge: 'Local privacy' },
-    ];
-    let selected = 'hide';
-    const optionWrap = document.createElement('div');
-    optionWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
-    const cards = options.map(option => {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.dataset.option = option.id;
-      Object.assign(card.style, { display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 13px', border: dark ? '1.5px solid rgba(255,255,255,.1)' : '1.5px solid rgba(0,0,0,.09)', borderRadius: '12px', background: 'none', cursor: 'pointer', fontFamily: 'inherit', color: dark ? '#ececec' : '#111', textAlign: 'left', width: '100%' });
-      const content = document.createElement('div');
-      content.style.cssText = 'display:flex;flex-direction:column;gap:4px;flex:1';
-      const label = document.createElement('span');
-      label.style.cssText = 'font-weight:600;font-size:13px';
-      label.textContent = option.label;
-      const description = document.createElement('span');
-      description.style.cssText = 'font-size:11px;opacity:.5;line-height:1.5';
-      description.textContent = option.description;
-      content.append(label, description);
-      card.appendChild(content);
-      if (option.badge) {
-        const badge = document.createElement('span');
-        badge.style.cssText = 'font-size:9px;font-weight:700;padding:2px 6px;border-radius:20px;background:#10a37f;color:#fff;white-space:nowrap';
-        badge.textContent = option.badge;
-        card.appendChild(badge);
-      }
-      card.addEventListener('click', () => {
-        selected = option.id;
-        cards.forEach(item => {
-          const active = item.dataset.option === selected;
-          item.style.borderColor = active ? '#10a37f' : (dark ? 'rgba(255,255,255,.1)' : 'rgba(0,0,0,.09)');
-          item.style.background = active ? (dark ? 'rgba(16,163,127,.12)' : 'rgba(16,163,127,.07)') : 'none';
-        });
-      });
-      optionWrap.appendChild(card);
-      return card;
-    });
-    cards[0].click();
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.textContent = 'Cancel';
-    Object.assign(cancel.style, { background: 'none', color: dark ? 'rgba(255,255,255,.35)' : 'rgba(0,0,0,.35)', border: 'none', fontSize: '13px', cursor: 'pointer', fontFamily: 'inherit', padding: '8px 14px' });
-    cancel.onclick = () => { overlay.remove(); resolve(null); };
-    const confirm = document.createElement('button');
-    confirm.type = 'button';
-    confirm.textContent = 'Lock';
-    Object.assign(confirm.style, { background: '#10a37f', color: '#fff', border: 'none', borderRadius: '9px', padding: '8px 20px', fontSize: '13px', fontWeight: '600', cursor: 'pointer', fontFamily: 'inherit' });
-    confirm.onclick = () => { overlay.remove(); resolve(selected); };
-    row.append(cancel, confirm);
-    box.append(title, subtitle, optionWrap, row);
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
-    overlay.addEventListener('click', e => { if (e.target === overlay) { overlay.remove(); resolve(null); } });
-    const onKey = e => {
-      if (e.key === 'Escape') {
-        overlay.remove();
-        document.removeEventListener('keydown', onKey, true);
-        resolve(null);
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    setTimeout(() => confirm.focus(), 30);
-  });
-}
-
-async function _bulkLock() {
-  if (!_selectedIds.size || !_extCtxOk()) return;
-  const selected = [..._selectedIds];
-  const allLocked = selected.every(id => _lockedIds.has(id));
-  let stored;
-  try { stored = (await _storeGet(['cgpt_pin_hash'])).cgpt_pin_hash; }
-  catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-
-  if (allLocked) {
-    if (stored) {
-      const pin = await _vaultPinModal('verify');
-      if (!pin) return;
-      _vaultPassphrase = pin;
-      await _loadVaultRecords();
-    }
-    selected.forEach(id => {
-      _lockedIds.delete(id);
-      _encryptedIds.delete(id);
-      const link = _findChatLink(id);
-      if (!link) return;
-      link.style.removeProperty('display');
-      delete link.dataset.cgptLocked;
-      delete link.dataset.cgptEncrypted;
-      _ensureLockIcon(link, id);
-    });
-    _vaultOpen = false;
-    _vaultPassphrase = '';
-    _teardownDecryptObserver();
-  } else {
-    const mode = await _vaultModeModal(selected.filter(id => !_lockedIds.has(id)).length || selected.length);
-    if (!mode) return;
-    if (mode === 'encrypt') {
-      if (!stored) {
-        const pin = await _vaultPinModal('set');
-        if (!pin) return;
-        _vaultPassphrase = pin;
-        stored = await hashPin(pin);
-        try { await _storeSet({ cgpt_pin_hash: stored }); }
-        catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-      } else if (!_vaultPassphrase) {
-        const pin = await _vaultPinModal('verify');
-        if (!pin) return;
-        _vaultPassphrase = pin;
-      }
-      await _loadVaultRecords();
-    } else if (!stored) {
-      const pin = await _vaultPinModal('set');
-      if (!pin) return;
-      stored = await hashPin(pin);
-      try { await _storeSet({ cgpt_pin_hash: stored }); }
-      catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-    }
-    selected.forEach(id => {
-      if (_lockedIds.has(id)) return;
-      _lockedIds.add(id);
-      if (mode === 'encrypt') _encryptedIds.add(id);
-      const link = _findChatLink(id);
-      if (!link) return;
-      link.dataset.cgptLocked = '1';
-      if (mode === 'encrypt') link.dataset.cgptEncrypted = '1';
-      _ensureLockIcon(link, id);
-      if (!_vaultOpen) link.style.setProperty('display', 'none', 'important');
-    });
-    if (mode === 'encrypt') {
-      const activeChatId = _chatIdFromPath();
-      for (const id of selected) {
-        if (_encryptedIds.has(id)) await clearLog(id);
-      }
-      if (activeChatId && selected.includes(activeChatId)) await _scanVaultMessages(activeChatId);
-    }
-  }
-  try { await _storeSet({ cgpt_locked_ids: [..._lockedIds], cgpt_encrypted_ids: [..._encryptedIds] }); }
-  catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-  if (_encryptedIds.size && _vaultPassphrase) {
-    _setupDecryptObserver();
-    _scanVaultMessages(_chatIdFromPath()).catch(console.error);
-  }
-  _renderVaultHeader();
-  _renderActionBar();
-}
-
-function _vaultPinModal(mode) {
-  return new Promise(resolve => {
-    const dark = isDark();
-    const overlay = document.createElement('div');
-    Object.assign(overlay.style, { position:'fixed', inset:'0', background:'rgba(0,0,0,.65)', zIndex:'1000001', display:'flex', alignItems:'center', justifyContent:'center', fontFamily:'inherit' });
-    const box = document.createElement('div');
-    Object.assign(box.style, { background: dark ? '#1a1a1e' : '#fff', color: dark ? '#ececec' : '#111', borderRadius:'18px', padding:'32px 28px 24px', width:'min(300px,92vw)', boxShadow:'0 24px 64px rgba(0,0,0,.55)', display:'flex', flexDirection:'column', gap:'16px', textAlign:'center', alignItems:'center' });
-    const title = document.createElement('div'); title.style.cssText = 'font-weight:700;font-size:17px;margin-top:4px';
-    title.textContent = mode === 'set' ? 'Create Vault PIN' : 'Vault Locked';
-    const sub = document.createElement('div'); sub.style.cssText = 'font-size:12px;opacity:.5;margin-top:-8px;line-height:1.5';
-    sub.textContent = mode === 'set' ? 'Choose a 4-digit PIN to protect your locked chats' : 'Enter 4-digit PIN to access your locked chats';
-
-    function makeDots(label) {
-      const wrap = document.createElement('div'); wrap.style.cssText = 'width:100%';
-      if (label) { const l = document.createElement('div'); l.textContent = label; l.style.cssText = 'font-size:11px;opacity:.4;margin-bottom:8px;text-align:left'; wrap.appendChild(l); }
-      const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:10px;justify-content:center';
-      const inps = [];
-      for (let i = 0; i < 4; i++) {
-        const inp = document.createElement('input');
-        inp.type='password'; inp.maxLength=1; inp.inputMode='numeric'; inp.pattern='[0-9]';
-        Object.assign(inp.style, { width:'48px', height:'54px', border: dark ? '1.5px solid rgba(255,255,255,.18)' : '1.5px solid rgba(0,0,0,.18)', borderRadius:'11px', background: dark ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.04)', color: dark ? '#fff' : '#111', fontSize:'24px', fontWeight:'700', textAlign:'center', outline:'none', caretColor:'transparent', fontFamily:'inherit', transition:'border-color .15s,box-shadow .15s' });
-        inp.addEventListener('focus', () => { inp.style.borderColor='#10a37f'; inp.style.boxShadow='0 0 0 3px rgba(16,163,127,.2)'; });
-        inp.addEventListener('blur',  () => { inp.style.borderColor = dark ? 'rgba(255,255,255,.18)' : 'rgba(0,0,0,.18)'; inp.style.boxShadow='none'; });
-        inp.addEventListener('input', e => { e.target.value = e.target.value.replace(/\D/g,'').slice(-1); if (e.target.value && i < 3) inps[i+1].focus(); if (inps.every(x => x.value)) setTimeout(() => submitBtn.click(), 60); });
-        inp.addEventListener('keydown', e => { if (e.key==='Backspace' && !inp.value && i>0) { inps[i-1].value=''; inps[i-1].focus(); } if (e.key==='Escape') { overlay.remove(); resolve(null); } });
-        inps.push(inp); row.appendChild(inp);
-      }
-      wrap.appendChild(row);
-      return { wrap, inps };
-    }
-
-    const { wrap: d1, inps: pin1 } = makeDots(mode === 'set' ? 'PIN' : null);
-    let pin2 = null, d2 = null;
-    if (mode === 'set') { const r = makeDots('Confirm PIN'); d2 = r.wrap; pin2 = r.inps; }
-
-    const errMsg = document.createElement('div'); errMsg.style.cssText = 'color:#ef4444;font-size:12px;min-height:14px;width:100%;text-align:center';
-    const submitBtn = document.createElement('button');
-    submitBtn.textContent = mode === 'set' ? 'Set PIN' : 'Unlock';
-    Object.assign(submitBtn.style, { background:'#10a37f', color:'#fff', border:'none', borderRadius:'11px', padding:'12px', fontSize:'14px', fontWeight:'600', cursor:'pointer', fontFamily:'inherit', width:'100%', transition:'opacity .1s' });
-    submitBtn.addEventListener('click', async () => {
-      const pin = pin1.map(x=>x.value).join('');
-      if (pin.length < 4) { errMsg.textContent='Enter all 4 digits'; return; }
-      if (mode === 'set') {
-        const conf = pin2.map(x=>x.value).join('');
-        if (conf.length < 4) { errMsg.textContent='Confirm your PIN'; return; }
-        if (pin !== conf) { errMsg.textContent='PINs do not match'; pin1.forEach(x=>x.value=''); pin2.forEach(x=>x.value=''); pin1[0].focus(); return; }
-        overlay.remove(); resolve(pin);
-      } else {
-        const hash = await hashPin(pin);
-        const stored = (await _storeGet(['cgpt_pin_hash'])).cgpt_pin_hash;
-        if (hash === stored) { overlay.remove(); resolve(pin); }
-        else { errMsg.textContent='Incorrect PIN'; pin1.forEach(x=>x.value=''); pin1[0].focus(); }
-      }
-    });
-    const cancelBtn = document.createElement('button'); cancelBtn.textContent='Cancel';
-    Object.assign(cancelBtn.style, { background:'none', color: dark ? 'rgba(255,255,255,.35)' : 'rgba(0,0,0,.35)', border:'none', fontSize:'13px', cursor:'pointer', fontFamily:'inherit' });
-    cancelBtn.onclick = () => { overlay.remove(); resolve(null); };
-    box.append(title, sub, d1);
-    if (d2) box.append(d2);
-    box.append(errMsg, submitBtn, cancelBtn);
-    overlay.appendChild(box); document.body.appendChild(overlay);
-    overlay.addEventListener('click', e => { if (e.target===overlay) { overlay.remove(); resolve(null); } });
-    setTimeout(() => pin1[0].focus(), 60);
-  });
-}
-
-function _renderVaultHeader() {
-  const existing = document.getElementById('cgpt-vault-hdr');
-  if (!_s.alphaMode) {
-    existing?.closest('[data-cgpt-vault-row]')?.remove();
-    return;
-  }
-  const count = _lockedIds.size;
-  const anchor = _findNewChatElement();
-  if (!anchor) return;
-  const row = _sidebarRow(anchor);
-  let hdr = existing;
-  if (!hdr) {
-    hdr = document.createElement('button');
-    hdr.id = 'cgpt-vault-hdr';
-    hdr.type = 'button';
-    hdr.addEventListener('click', () => _openVault().catch(error => console.error('[Modus] Could not open vault:', error.message)));
-    const wrapper = document.createElement(row.matches('li') ? 'li' : 'div');
-    wrapper.dataset.cgptVaultRow = '1';
-    wrapper.appendChild(hdr);
-    row.after(wrapper);
-  }
-
-  const lckSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" style="flex-shrink:0;opacity:.55"><path d="M18 10h-1V7a5 5 0 0 0-10 0v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-6 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-7H9V7a3 3 0 0 1 6 0v3z"/></svg>`;
-  const encCount = _encryptedIds.size;
-  const hideCount = count - encCount;
-  const detailParts = [];
-  if (encCount > 0) detailParts.push(`${encCount} encrypted`);
-  if (hideCount > 0) detailParts.push(`${hideCount} hidden`);
-  const statusTxt = count === 0
-    ? 'select chats to lock them'
-    : (_vaultOpen ? 'open — click to lock' : (detailParts.join(' · ') + ' — click to unlock'));
-  if (hdr.title === statusTxt) return;
-  hdr.innerHTML = `${lckSvg}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Hidden Chats${count ? ' · ' + count : ''}</span>`;
-  hdr.title = statusTxt;
-}
-
-async function _openVault() {
-  if (!_lockedIds.size) return;
-  if (_vaultOpen) { _closeVault(); return; }
-  const stored = (await _storeGet(['cgpt_pin_hash'])).cgpt_pin_hash;
-  if (stored) {
-    const pin = await _vaultPinModal('verify');
-    if (!pin) return;
-    _vaultPassphrase = pin;
-  }
-  await _loadVaultRecords();
-  _vaultOpen = true;
-  document.querySelectorAll('[data-cgpt-locked="1"]').forEach(l => l.style.removeProperty('display'));
-  _setupDecryptObserver();
-  await _scanVaultMessages(_chatIdFromPath()).catch(console.error);
-  _renderVaultHeader();
-  clearTimeout(_vaultTimer);
-  _vaultTimer = setTimeout(_closeVault, 3 * 60 * 1000);
-}
-
-function _closeVault() {
-  _vaultOpen = false;
-  _vaultPassphrase = '';
-  clearTimeout(_vaultTimer);
-  _teardownDecryptObserver();
-  document.querySelectorAll('[data-cgpt-locked="1"]').forEach(l => l.style.setProperty('display','none','important'));
-  _renderVaultHeader();
-}
-
-async function setupVault() {
-  let data;
-  try { data = await _storeGet(['cgpt_locked_ids', 'cgpt_encrypted_ids']); }
-  catch (e) { if (_isCtxErr(e)) _killScript(); return; }
-  _lockedIds = new Set(data.cgpt_locked_ids || []);
-  _encryptedIds = new Set(data.cgpt_encrypted_ids || []);
-  _ensureLockCss();
-  if (!_s.alphaMode) return;
-  if (_lockedIds.size) {
-    queryAll('sidebarLink', _getHistoryNav() ?? document).forEach(link => {
-      const rawId = extractId(link.getAttribute('href'));
-      if (!rawId) return;
-      const id = _resolveChatId(rawId) || rawId;
-      _ensureLockIcon(link, id);
-      if (!_lockedIds.has(id)) return;
-      link.dataset.cgptLocked = '1';
-      if (_encryptedIds.has(id)) link.dataset.cgptEncrypted = '1';
-      if (!_vaultOpen) link.style.setProperty('display', 'none', 'important');
-    });
-  }
-  _renderVaultHeader();
-  if (_vaultPassphrase && _encryptedIds.size) {
-    _setupDecryptObserver();
-    _scanVaultMessages(_chatIdFromPath()).catch(console.error);
-  }
+  return [...queryAll('sidebarLink', nav)].find(link =>
+    _resolveChatId(extractId(link.getAttribute('href'))) === resolved) || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,15 +792,8 @@ async function _runExport(format, ids, progress, printWindow) {
   const convos = [];
   for (const [index, id] of ids.entries()) {
     if (progress) progress.textContent = `Reading ${index + 1} of ${ids.length}…`;
-    let convo;
-    if (_encryptedIds.has(id)) {
-      if (!_vaultPassphrase) throw new Error('Unlock Hidden Chats before exporting an encrypted transcript.');
-      const messages = await _decryptVaultMessages(id);
-      if (messages.length) convo = { chatId: id, title: 'Hidden chat', messageCount: messages.length, messages, source: 'Vault' };
-    } else {
-      if (_resolveChatId(_chatIdFromPath()) === id) convo = extractFromDOM();
-      if (!convo?.messages.length) convo = await exportLog(id);
-    }
+    let convo = _resolveChatId(_chatIdFromPath()) === id ? extractFromDOM() : null;
+    if (!convo?.messages.length) convo = await exportLog(id);
     if (!convo?.messages.length) throw new Error('Open each selected chat to make its transcript available, then retry.');
     if (!convo.title) convo.title = _findChatLink(id)?.textContent.trim() || 'Untitled';
     convos.push(convo);
@@ -1338,17 +815,16 @@ async function _runExport(format, ids, progress, printWindow) {
 let refreshFrame = 0;
 let logTimer = 0;
 let lastPath = location.pathname;
-let vaultReady = false;
 
 function scheduleLog() {
   clearTimeout(logTimer);
   const chatId = _chatIdFromPath();
-  if (!_s.alphaMode || !vaultReady || !chatId || _encryptedIds.has(chatId)) return;
+  if (!_s.saveTranscripts || !chatId || previouslyEncrypted.has(chatId)) return;
   logTimer = setTimeout(() => {
-    if (_extCtxOk() && _s.alphaMode && !_encryptedIds.has(chatId) && chatId === _chatIdFromPath()) {
+    if (_extCtxOk() && _s.saveTranscripts && !previouslyEncrypted.has(chatId) && chatId === _chatIdFromPath()) {
       scanAndLog(chatId).catch(error => console.error('[Modus] Could not save chat log:', error.message));
     }
-  }, 1000);
+  }, 2200);
 }
 
 function scheduleRefresh() {
@@ -1357,11 +833,11 @@ function scheduleRefresh() {
     refreshFrame = 0;
     if (!_extCtxOk()) return;
     if (_s.bulkActions) injectCheckboxes();
-    if (_s.alphaMode && vaultReady) _renderVaultHeader();
     if (_s.compactSidebar) setupCompactSidebar();
     if (_s.dateGroups) _scheduleDateGroups();
     if (_s.lagFix) observeMessages();
     positionInspector();
+    setupTitleRename();
   });
 }
 
@@ -1378,6 +854,7 @@ function _onNav() {
   if (replacesTemporary) _trackPathAlias(before, after);
   closeInspectorDetails();
   _rememberPendingId();
+  setupTitleRename();
   scheduleRefresh();
   renderInspector();
   scheduleLog();
@@ -1388,18 +865,23 @@ const _mutObs = new MutationObserver(mutations => {
   _onNav();
   for (const mutation of mutations) {
     const element = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
-    if (!element || element.closest('#cgpt-top-inspector, #cgpt-action-bar, #cgpt-export-sheet, #cgpt-icon-grid, [data-cgpt-vault-row], [data-cgpt-dg-hdr]')) continue;
+    if (element?.matches('[data-modus-title]') && !element.querySelector('.cgpt-title-rename')) scheduleRefresh();
+    if (!element || element.closest('#cgpt-top-inspector, #cgpt-action-bar, #cgpt-export-sheet, #cgpt-icon-grid, [data-cgpt-dg-hdr], [data-modus-title]')) continue;
     if (mutation.type === 'childList') {
       const changed = [...mutation.addedNodes, ...mutation.removedNodes];
       if (changed.length && changed.every(node => node.nodeType === 1 &&
-        node.matches('[id^="cgpt-"], [class^="cgpt-"], [data-cgpt-vault-row], [data-cgpt-dg-hdr]'))) continue;
+        node.matches('[id^="cgpt-"], [class^="cgpt-"], [data-cgpt-dg-hdr], [data-modus-title]'))) continue;
     }
     if (element.closest('main, #main, [role="region"][aria-label="Conversation"]')) {
       scheduleLog();
       if (mutation.type === 'childList' && [...mutation.addedNodes].some(node => node.nodeType === 1 &&
         (node.matches('[data-message-author-role], [data-message-role]') ||
           node.querySelector('[data-message-author-role], [data-message-role]')))) scheduleRefresh();
-    } else if (mutation.type !== 'characterData') scheduleRefresh();
+    } else if (mutation.type !== 'characterData' &&
+      (element.closest('[aria-label="Chat history"], header') || [...mutation.addedNodes].some(node =>
+        node.nodeType === 1 && (node.matches('header, [aria-label="Chat history"]') || node.querySelector('header, [aria-label="Chat history"]'))))) {
+      scheduleRefresh();
+    }
   }
 });
 
@@ -1417,19 +899,11 @@ function _apply(key) {
       if (_s.lagFix) { setupVirtualization(); observeMessages(); }
       else teardownVirtualization();
       break;
-    case 'alphaMode':
-      if (_s.alphaMode) {
-        setupVault().then(() => { vaultReady = true; scheduleLog(); scheduleRefresh(); }).catch(console.error);
-      } else {
-        clearTimeout(logTimer);
-        _closeVault();
-        document.querySelectorAll('[data-cgpt-locked]').forEach(link => link.style.removeProperty('display'));
-        document.querySelectorAll('.cgpt-lock-icon').forEach(el => el.remove());
-      }
-      _renderActionBar();
+    case 'saveTranscripts':
+      scheduleLog();
       break;
     case 'bulkActions':
-      if (_s.bulkActions) { injectCheckboxes(); if (_s.alphaMode) _renderVaultHeader(); break; }
+      if (_s.bulkActions) { injectCheckboxes(); break; }
       document.querySelectorAll('.cgpt-select-control').forEach(control => control.remove());
       document.querySelectorAll('.cgpt-select-row').forEach(row => row.classList.remove('cgpt-select-row'));
       document.querySelectorAll('.cgpt-bulk-item').forEach(link => {
@@ -1467,8 +941,8 @@ async function boot() {
   _s = await loadSettings();
   await _loadIdAliases();
   if (!_extCtxOk()) return;
-  if (_s.alphaMode) await setupVault();
-  vaultReady = true;
+  const legacy = await _storeGet(['cgpt_encrypted_ids']);
+  for (const id of legacy.cgpt_encrypted_ids || []) previouslyEncrypted.add(id);
   _rememberPendingId();
   _reconcilePendingId();
   if (_s.lagFix) setupVirtualization();

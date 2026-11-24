@@ -192,3 +192,91 @@ it('keeps the account-specific Explore menu reachable from the top shortcuts', a
   assert.equal(native.hasAttribute('aria-hidden'), false);
   assert.equal(document.getElementById('cgpt-icon-grid'), null);
 });
+
+
+it('saves the inline title through the native rename dialog on Enter and blur', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const header = document.createElement('header');
+  header.innerHTML = '<div class="conversation-title-inline">Old title</div><button aria-label="Chat actions" aria-controls="native-actions">More</button>';
+  document.body.prepend(header);
+  let saves = 0;
+  header.querySelector('button').onclick = () => {
+    const menu = document.createElement('div');
+    menu.id = 'native-actions';
+    menu.innerHTML = '<button role="menuitem">Rename</button>';
+    document.body.append(menu);
+    menu.querySelector('button').onclick = () => {
+      menu.remove();
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.innerHTML = '<input aria-label="Chat title"><button disabled>Save</button>';
+      document.body.append(dialog);
+      const input = dialog.querySelector('input');
+      const save = dialog.querySelector('button');
+      input.oninput = () => { save.disabled = !input.value.trim(); };
+      save.onclick = () => {
+        saves++;
+        header.firstElementChild.firstChild.nodeValue = input.value;
+        dialog.remove();
+      };
+    };
+  };
+  window.eval(content);
+  const rename = await waitFor(() => header.querySelector('.cgpt-title-rename'));
+  rename.click();
+  let input = await waitFor(() => header.querySelector('.cgpt-title-input'));
+  input.value = 'First change';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+  await waitFor(() => saves === 1);
+  assert.equal(header.firstElementChild.textContent, 'First change');
+  rename.click();
+  input = await waitFor(() => header.querySelector('.cgpt-title-input'));
+  input.value = 'Second change';
+  input.dispatchEvent(new window.FocusEvent('blur'));
+  await waitFor(() => saves === 2);
+  assert.equal(header.firstElementChild.textContent, 'Second change');
+  rename.click();
+  input = await waitFor(() => header.querySelector('.cgpt-title-input'));
+  input.value = 'Cancelled';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.equal(header.querySelector('.cgpt-title-input'), null);
+  assert.equal(saves, 2);
+});
+
+it('puts date headings outside native chat rows and collapses the row and its actions', async t => {
+  const { dom, window, listeners } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const link = document.querySelector('a[href="/c/test-chat"]');
+  const row = link.parentElement;
+  row.innerHTML = '<div><a href="/c/test-chat">Example</a></div><div><button aria-label="Chat actions">More</button></div>';
+  window.eval(content);
+  await waitFor(() => document.getElementById('cgpt-activity-button'));
+  listeners[0]({ bulkActions: { newValue: false }, dateGroups: { newValue: true } }, 'local');
+  window.postMessage({ source: 'cgpt-modus-net', kind: 'conversations', phase: 'data', request: 1, revision: 1, at: Date.now(),
+    data: [{ id: 'test-chat', time: new Date().toISOString() }] }, window.location.origin);
+  const group = await waitFor(() => document.querySelector('[data-cgpt-dg-hdr]'));
+  assert.equal(group.nextElementSibling, row);
+  group.querySelector('button').click();
+  assert.equal(row.classList.contains('cgpt-dg-hidden'), true);
+  assert.equal(group.querySelector('button').getAttribute('aria-expanded'), 'false');
+});
+
+it('applies rendering containment only to older turns in non-virtualized chats', async t => {
+  const { dom, window, listeners } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const transcript = document.querySelector('main');
+  transcript.innerHTML = '<div data-message-author-role="assistant">Legacy turn</div>'.repeat(30);
+  window.eval(content);
+  await waitFor(() => document.getElementById('cgpt-activity-button'));
+  listeners[0]({ lagFix: { newValue: true } }, 'local');
+  assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 18);
+  listeners[0]({ lagFix: { newValue: false } }, 'local');
+  assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 0);
+  transcript.firstElementChild.dataset.virtualizedTurn = '';
+  listeners[0]({ lagFix: { newValue: true } }, 'local');
+  assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 0);
+});

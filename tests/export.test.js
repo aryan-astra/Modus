@@ -4,7 +4,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseApiResponse, toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml } from '../src/export.js';
+import { JSDOM } from 'jsdom';
+import { extractFromDOM, parseApiResponse, toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml } from '../src/export.js';
 
 describe('Export Module', () => {
   const sampleConvo = {
@@ -84,6 +85,31 @@ describe('Export Module', () => {
       assert.ok(result);
       assert.equal(result.messages[0].text, 'New format');
     });
+  });
+
+  it('exports modern ChatGPT turns and retains heading, list and code formatting', () => {
+    const { window } = new JSDOM(`<title>Browser chat</title>
+      <button id="cgpt-activity-button" data-response-model="Observed model"></button>
+      <div role="region" aria-label="Conversation">
+        <div data-chatgpt-search-unit-key="turn:0:user"><div data-user-message-bubble>Example question</div><button>Copy message</button></div>
+        <div data-chatgpt-search-unit-key="turn:1:assistant"><div data-response-body>
+          <h2>Answer</h2><ul><li>One</li></ul><pre><code class="language-js">const x = 2 * 3;</code></pre>
+        </div><button>Copy response</button></div>
+      </div>`, { url: 'https://chatgpt.com/c/sample' });
+    const previous = { document: globalThis.document, location: globalThis.location };
+    Object.assign(globalThis, { document: window.document, location: window.location });
+    try {
+      const chat = extractFromDOM();
+      assert.equal(chat.title, 'Browser chat');
+      assert.equal(chat.model, 'Observed model');
+      assert.equal(chat.messageCount, 2);
+      assert.match(toMarkdown(chat), /## Answer[\s\S]*- One[\s\S]*```js/);
+      assert.doesNotMatch(toPlainText(chat), /Copy response|Copy message/);
+      assert.match(toPdfHtml(chat), /<pre class="cb"><code>const x = 2 \* 3;<\/code><\/pre>/);
+    } finally {
+      Object.assign(globalThis, previous);
+      window.close();
+    }
   });
 
   it('escapes the model and title in printed exports', () => {

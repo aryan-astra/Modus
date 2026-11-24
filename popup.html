@@ -13,7 +13,7 @@
       <img class="logo-icon" src="assets/modus-48x48.png" srcset="assets/modus-128x128.png 2x" width="42" height="42" alt="">
       <div>
         <h1>Modus</h1>
-        <p>ChatGPT settings</p>
+        <p>Tools for ChatGPT</p>
       </div>
       <span class="version" id="ext-version"></span>
     </header>
@@ -21,15 +21,15 @@
     <section aria-labelledby="activity-title">
       <h2 id="activity-title">Activity</h2>
       <div class="group">
-        <label class="toggle-row" data-key="modelBadge">
+        <label class="toggle-row" data-key="modelBadge" data-icon="activity">
           <span>Show response model</span>
           <input type="checkbox" role="switch" disabled>
         </label>
-        <label class="toggle-row" data-key="contextBar">
+        <label class="toggle-row" data-key="contextBar" data-icon="rows">
           <span>Inspect context usage</span>
           <input type="checkbox" role="switch" disabled>
         </label>
-        <label class="toggle-row" data-key="contextWarning">
+        <label class="toggle-row" data-key="contextWarning" data-icon="pulse">
           <span>Context limit warning</span>
           <input type="checkbox" role="switch" disabled>
         </label>
@@ -39,19 +39,19 @@
     <section aria-labelledby="workspace-title">
       <h2 id="workspace-title">Workspace</h2>
       <div class="group">
-        <label class="toggle-row" data-key="lagFix">
-          <span>Typing lag fix</span>
+        <label class="toggle-row" data-key="lagFix" data-icon="pulse">
+          <span>Reduce typing lag</span>
           <input type="checkbox" role="switch" disabled>
         </label>
-        <label class="toggle-row" data-key="compactSidebar">
+        <label class="toggle-row" data-key="compactSidebar" data-icon="sidebar">
           <span>Compact sidebar</span>
           <input type="checkbox" role="switch" disabled>
         </label>
-        <label class="toggle-row" data-key="bulkActions">
+        <label class="toggle-row" data-key="bulkActions" data-icon="archive">
           <span>Bulk archive and delete</span>
           <input type="checkbox" role="switch" disabled>
         </label>
-        <label class="toggle-row" data-key="dateGroups">
+        <label class="toggle-row" data-key="dateGroups" data-icon="schedule">
           <span>Group chats by date</span>
           <input type="checkbox" role="switch" disabled>
         </label>
@@ -59,13 +59,13 @@
     </section>
 
     <section aria-labelledby="experimental-title">
-      <h2 id="experimental-title">Experimental</h2>
+      <h2 id="experimental-title">Advanced</h2>
       <div class="group">
-        <label class="toggle-row" data-key="alphaMode">
-          <span>Hidden Chats and export</span>
+        <label class="toggle-row" data-key="alphaMode" data-icon="lock">
+          <span>Hidden Chats and saved transcripts</span>
           <input type="checkbox" role="switch" aria-describedby="alpha-help" disabled>
         </label>
-        <p class="alpha-help" id="alpha-help">Includes encrypted local transcripts and chat logs. Select chats in the sidebar to use these tools.</p>
+        <p class="alpha-help" id="alpha-help">Keep local transcripts for later export and manage hidden chats.</p>
       </div>
     </section>
     <p class="status" id="settings-status" role="status" hidden></p>

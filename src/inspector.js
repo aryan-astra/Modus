@@ -2,8 +2,10 @@ import { SNIFF_SOURCE, conversationId, buildContextSnapshot, formatTokenCount } 
 
 const observations = new Map();
 const conversationDates = new Map();
+const observationKinds = new Set(['conversation', 'turn', 'account', 'models', 'init', 'images', 'memory', 'instructions']);
 let inspectorFrame = 0;
 let dismissedWarning;
+let traffic = 0;
 
 function scheduleInspector() {
   if (!_uiReady || inspectorFrame) return;
@@ -17,7 +19,15 @@ function ingestObservation(event) {
   if (event.source !== window || event.origin !== location.origin) return;
   const item = event.data;
   if (item?.source !== SNIFF_SOURCE || !Number.isSafeInteger(item.request) || !Number.isSafeInteger(item.revision) ||
-    !Number.isFinite(item.at) || !['start', 'data'].includes(item.phase)) return;
+    !Number.isFinite(item.at) || !['start', 'data', 'end', 'error'].includes(item.phase)) return;
+
+  if (item.kind === 'traffic') {
+    const count = item.data?.count;
+    if (!Number.isSafeInteger(count) || count <= traffic) return;
+    traffic = count;
+    if (traffic === 1 || !document.getElementById('cgpt-ctx-popover')?.hidden) scheduleInspector();
+    return;
+  }
 
   if (item.kind === 'conversations') {
     if (!Array.isArray(item.data)) return;
@@ -30,15 +40,11 @@ function ingestObservation(event) {
     return;
   }
 
-  if (!['conversation', 'turn', 'account', 'models', 'init', 'images', 'memory', 'instructions'].includes(item.kind)) return;
-  if (item.kind === 'conversation' && !item.id) return;
+  if (!observationKinds.has(item.kind) || (item.kind === 'conversation' && !item.id)) return;
   if (item.id != null && (typeof item.id !== 'string' || !/^[\w:-]{1,128}$/.test(item.id))) return;
-  // Request order wins over delivery order. An older clone may finish
-  // parsing after a newer response or after the user starts another turn.
-  rememberObservation(item.kind, item.kind === 'turn' || item.kind === 'conversation' ? item.id : null, item);
-  if (item.kind === 'turn' && item.id && item.phase === 'data') {
-    const pending = observations.get('turn:');
-    if (pending?.request === item.request) observations.delete('turn:');
+  rememberObservation(item.kind, ['turn', 'conversation'].includes(item.kind) ? item.id : null, item);
+  if (item.kind === 'turn' && item.id && /^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId) && item.originId !== item.id) {
+    rememberObservation('turn', item.originId, item);
   }
   scheduleInspector();
 }
@@ -56,16 +62,20 @@ function observedConversation(id) {
   if (!id) return {};
   const history = observations.get(`conversation:${id}`);
   const turn = observations.get(`turn:${id}`);
-  if (!turn) return { data: history?.data, at: history?.at };
+  if (!turn || turn.phase === 'error') return { data: history?.data, at: history?.at, status: history ? 'ready' : 'waiting' };
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
-  const data = { requested: history?.data?.requested };
+  const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt - 2000;
+  const detail = sameReply || newerDetail ? history.data : null;
+  const data = { requested: reply?.requested ?? history?.data?.requested };
   for (const field of ['model', 'used', 'output', 'total', 'files']) {
-    data[field] = reply?.[field] ?? (sameReply ? history.data[field] : null);
+    data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {
     data,
-    at: ['model', 'used', 'output', 'total', 'files'].some(field => data[field] != null) ? turn.at : null,
+    limits: reply?.limits,
+    at: data.model || data.used !== null || detail ? turn.at : null,
+    status: turn.phase === 'end' ? 'ready' : 'streaming',
   };
 }
 
@@ -73,7 +83,10 @@ function getInspectorSnapshot() {
   const chat = observedConversation(conversationId(location.pathname));
   const result = { conversation: chat.data };
   for (const kind of ['models', 'account', 'init', 'images', 'memory', 'instructions']) result[kind] = observations.get(`${kind}:`)?.data;
-  return { ...buildContextSnapshot(result), at: chat.at };
+  if (chat.limits) result.init = {
+    ...result.init, ...chat.limits, fileSizeMb: chat.limits.fileSizeMb ?? result.init?.fileSizeMb,
+  };
+  return { ...buildContextSnapshot(result), at: chat.at, status: chat.status ?? 'waiting' };
 }
 
 window.addEventListener('message', ingestObservation);
@@ -84,33 +97,33 @@ function getInspector() {
   if (!inspector) {
     inspector = document.createElement('section');
     inspector.id = 'cgpt-top-inspector';
-    inspector.setAttribute('aria-label', 'Modus');
+    inspector.setAttribute('aria-label', 'Modus chat activity');
     inspector.innerHTML = `
-      <div class="cgpt-inspector-controls">
-        <button type="button" id="cgpt-model-badge" class="cgpt-topbtn" aria-controls="cgpt-ctx-popover" aria-expanded="false">
-          <span id="cgpt-badge-label">Model</span>
-        </button>
-        <button type="button" id="cgpt-ctx-bar" class="cgpt-topbtn" aria-controls="cgpt-ctx-popover" aria-expanded="false">
-          <span id="cgpt-context-label">Context</span>
-          <span class="cgpt-ctx-track" hidden><span class="cgpt-ctx-fill"></span></span>
-        </button>
-      </div>
-      <div id="cgpt-ctx-popover" class="cgpt-menu" role="region" aria-label="ChatGPT activity" hidden></div>
+      <button type="button" id="cgpt-activity-button" class="cgpt-topbtn" aria-controls="cgpt-ctx-popover" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 17V13m5 4V7m6 10v-7m5 7V4"/>
+        </svg>
+        <span id="cgpt-badge-label">Activity</span>
+        <svg class="cgpt-activity-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m4 6 4 4 4-4"/>
+        </svg>
+      </button>
+      <div id="cgpt-ctx-popover" class="cgpt-menu" role="region" aria-labelledby="cgpt-activity-heading" tabindex="-1" hidden></div>
       <div id="cgpt-ctx-warn" class="cgpt-context-warning" hidden>
         <span role="status">This reply used at least 90% of the reported context window.</span>
-        <button type="button" aria-label="Dismiss context warning">×</button>
+        <button type="button" aria-label="Dismiss context warning">&#215;</button>
       </div>`;
     const panel = inspector.querySelector('.cgpt-menu');
-    for (const button of inspector.querySelectorAll('.cgpt-topbtn')) {
-      button.addEventListener('click', () => {
-        if (!panel.hidden) closeInspectorDetails();
-        else {
-          panel.hidden = false;
-          button.setAttribute('aria-expanded', 'true');
-          renderInspectorDetails(panel, getInspectorSnapshot());
-        }
-      });
-    }
+    const button = inspector.querySelector('.cgpt-topbtn');
+    button.addEventListener('click', () => {
+      if (!panel.hidden) closeInspectorDetails(true);
+      else {
+        panel.hidden = false;
+        button.setAttribute('aria-expanded', 'true');
+        renderInspectorDetails(panel, getInspectorSnapshot());
+        panel.focus();
+      }
+    });
     inspector.querySelector('.cgpt-context-warning button').addEventListener('click', () => {
       dismissedWarning = observedConversation(conversationId(location.pathname)).at;
       inspector.querySelector('.cgpt-context-warning').hidden = true;
@@ -124,7 +137,7 @@ function closeInspectorDetails(restoreFocus = false) {
   const panel = document.getElementById('cgpt-ctx-popover');
   if (!panel || panel.hidden) return;
   panel.hidden = true;
-  const trigger = document.querySelector('#cgpt-top-inspector [aria-expanded="true"]');
+  const trigger = document.getElementById('cgpt-activity-button');
   trigger?.setAttribute('aria-expanded', 'false');
   if (restoreFocus) trigger?.focus();
 }
@@ -139,9 +152,14 @@ document.addEventListener('keydown', event => {
 
 function positionInspector(inspector = document.getElementById('cgpt-top-inspector')) {
   if (!inspector) return;
-  const nav = _getHistoryNav()?.getBoundingClientRect();
-  const left = nav?.width && nav.right < innerWidth * 0.6 ? Math.max(0, nav.right) : 0;
-  inspector.style.setProperty('--cgpt-chat-left', `${left}px`);
+  const controls = [...document.querySelectorAll('header button, header [role="button"], [role="banner"] button')]
+    .map(button => button.getBoundingClientRect())
+    .filter(rect => rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.top < 54 &&
+      rect.left > innerWidth * 0.55);
+  const boundary = Math.min(innerWidth - 12, ...controls.map(rect => rect.left - 6));
+  const control = controls.find(rect => rect.left - 6 === boundary);
+  inspector.style.setProperty('--cgpt-toolbar-right', `${Math.round(innerWidth - boundary)}px`);
+  inspector.style.setProperty('--cgpt-toolbar-top', `${control ? Math.round(Math.max(4, control.top + (control.height - 36) / 2)) : 8}px`);
 }
 
 function renderInspector() {
@@ -151,28 +169,17 @@ function renderInspector() {
   }
   const snapshot = getInspectorSnapshot();
   const inspector = getInspector();
-  const model = inspector.querySelector('#cgpt-model-badge');
-  const context = inspector.querySelector('#cgpt-ctx-bar');
-  const track = inspector.querySelector('.cgpt-ctx-track');
-  const ratio = snapshot.used !== null && snapshot.total !== null ? snapshot.used / snapshot.total : null;
-
-  model.hidden = !_s.modelBadge;
-  const modelLabel = snapshot.model ?? 'Model';
-  model.querySelector('span').textContent = modelLabel;
-  model.title = snapshot.model ? 'Model reported for the assistant reply' : 'Response model not reported';
-  model.setAttribute('aria-label', snapshot.model ? `Response model ${modelLabel}` : 'Response model unavailable');
-
-  context.hidden = !_s.contextBar;
-  const contextLabel = snapshot.used === null ? 'Context' : `${formatTokenCount(snapshot.used)} tokens`;
-  context.querySelector('#cgpt-context-label').textContent = contextLabel;
-  const percent = ratio === null ? null : Math.round(ratio * 100);
-  context.setAttribute('aria-label', percent === null ? contextLabel : `Context usage ${percent}%`);
-  track.hidden = ratio === null;
-  track.firstElementChild.style.width = `${Math.min(percent ?? 0, 100)}%`;
-  if ((!_s.contextBar && !_s.modelBadge) || inspector.querySelector('[aria-expanded="true"][hidden]')) closeInspectorDetails();
+  const button = inspector.querySelector('.cgpt-topbtn');
+  const label = _s.modelBadge && snapshot.model ? snapshot.model : 'Activity';
+  button.hidden = !_s.modelBadge && !_s.contextBar;
+  button.querySelector('span').textContent = label;
+  button.title = 'Chat activity';
+  button.setAttribute('aria-label', label === 'Activity' ? 'Chat activity' : `Chat activity, response model ${label}`);
+  if (button.hidden) closeInspectorDetails();
   const panel = inspector.querySelector('.cgpt-menu');
   if (!panel.hidden) renderInspectorDetails(panel, snapshot);
 
+  const ratio = snapshot.used !== null && snapshot.total !== null ? snapshot.used / snapshot.total : null;
   inspector.querySelector('.cgpt-context-warning').hidden =
     !_s.contextWarning || ratio === null || ratio < 0.9 || snapshot.at === dismissedWarning;
   positionInspector(inspector);
@@ -180,66 +187,85 @@ function renderInspector() {
 
 function resetLabel(value) {
   if (typeof value === 'number') return `reset interval ${value.toLocaleString()} s`;
-  if (value) return `resets ${new Date(value).toLocaleString()}`;
+  if (value) return `resets ${new Date(value).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}`;
   return '';
 }
 
-function appendInspectorGroup(panel, title, rows) {
+function appendInspectorGroup(panel, title, rows, note) {
+  const reported = rows.filter(([, value]) => value != null && value !== '');
+  if (!reported.length && !note) return;
   const section = document.createElement('section');
   const heading = document.createElement('h3');
   heading.textContent = title;
-  const list = document.createElement('dl');
-  for (const [label, value] of rows) {
-    const term = document.createElement('dt');
-    term.textContent = label;
-    const detail = document.createElement('dd');
-    detail.textContent = value ?? 'Not reported';
-    if (value == null) detail.className = 'cgpt-unreported';
-    list.append(term, detail);
+  section.append(heading);
+  if (reported.length) {
+    const list = document.createElement('dl');
+    for (const [label, value] of reported) {
+      const row = document.createElement('div');
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const detail = document.createElement('dd');
+      detail.textContent = value;
+      row.append(term, detail);
+      list.append(row);
+    }
+    section.append(list);
   }
-  section.append(heading, list);
+  if (note) {
+    const hint = document.createElement('p');
+    hint.className = 'cgpt-inspector-note';
+    hint.textContent = note;
+    section.append(hint);
+  }
   panel.append(section);
+}
+
+function formatFeature(feature) {
+  const name = feature.replace(/[_-]+/g, ' ');
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 function renderInspectorDetails(panel, snapshot) {
   const heading = document.createElement('h2');
-  heading.textContent = 'ChatGPT activity';
+  heading.id = 'cgpt-activity-heading';
+  heading.textContent = 'Chat activity';
   panel.replaceChildren(heading);
   const tokens = value => value == null ? null : formatTokenCount(value);
-  appendInspectorGroup(panel, 'Current conversation', [
-    ['Response model', snapshot.model],
-    ['Conversation default model', snapshot.requested],
-    ['Input tokens', tokens(snapshot.used)],
-    ['Output tokens', tokens(snapshot.output)],
-    ['Context window', tokens(snapshot.total)],
+  const hasTokenUsage = snapshot.used != null || snapshot.output != null;
+  const contextNote = snapshot.status === 'streaming' ? 'Reading the current reply.'
+    : snapshot.status === 'waiting' ? 'Waiting for a conversation response from ChatGPT.'
+    : _s.contextBar && !hasTokenUsage ? 'ChatGPT did not report token usage for this reply.'
+    : null;
+  appendInspectorGroup(panel, 'Conversation', [
+    ['Response model', _s.modelBadge ? snapshot.model : null],
+    ['Conversation default', snapshot.requested],
+    ['Input tokens', _s.contextBar ? tokens(snapshot.used) : null],
+    ['Output tokens', _s.contextBar ? tokens(snapshot.output) : null],
+    ['Context window', _s.contextBar ? tokens(snapshot.total) : null],
+    ['Context used', _s.contextBar && snapshot.used != null && snapshot.total != null ? `${Math.round(snapshot.used / snapshot.total * 100)}%` : null],
     ['Attachments', tokens(snapshot.files)],
-  ]);
-  const rows = [
-    ['Account default model', snapshot.defaultModel],
+  ], contextNote);
+  appendInspectorGroup(panel, 'Account', [
     ['Plan', snapshot.plan],
-  ];
-  if (snapshot.uploads && Object.values(snapshot.uploads).some(value => value != null)) {
+    ['Default model', snapshot.defaultModel],
+    ['Memory', snapshot.memory?.enabled == null ? null : snapshot.memory.enabled ? 'On' : 'Off'],
+    ['Saved memories', tokens(snapshot.memory?.count)],
+    ['Custom instructions', snapshot.instructions?.enabled == null ? null : snapshot.instructions.enabled ? 'On' : 'Off'],
+  ]);
+  const limits = snapshot.limits.map(({ feature, remaining, reset }) => [
+    formatFeature(feature),
+    [remaining == null ? null : `${remaining} remaining`, resetLabel(reset)].filter(Boolean).join(' \u00B7 '),
+  ]);
+  if (snapshot.uploads) {
     const { remaining, limit, reset } = snapshot.uploads;
-    rows.push(['Uploads', [
-      remaining == null ? null : `${remaining} remaining`,
-      limit == null ? null : `${limit} limit`,
-      resetLabel(reset),
-    ].filter(Boolean).join(' · ')]);
+    limits.unshift(['Uploads', [remaining == null ? null : `${remaining} remaining`, limit == null ? null : `${limit} limit`, resetLabel(reset)].filter(Boolean).join(' \u00B7 ')]);
   }
-  if (snapshot.memory?.enabled != null || snapshot.memory?.count != null) {
-    const { enabled, count } = snapshot.memory;
-    rows.push(['Memory', [enabled == null ? null : enabled ? 'Enabled' : 'Disabled', count == null ? null : `${count} entries`].filter(Boolean).join(' · ')]);
-  }
-  if (snapshot.instructions?.enabled != null) rows.push(['Custom instructions', snapshot.instructions.enabled ? 'Enabled' : 'Disabled']);
-  for (const { feature, remaining, reset } of snapshot.limits) {
-    rows.push([feature, [remaining == null ? null : `${remaining} remaining`, resetLabel(reset)].filter(Boolean).join(' · ') || null]);
-  }
-  if (snapshot.blocked.length) rows.push(['Blocked features', snapshot.blocked.join(', ')]);
-  appendInspectorGroup(panel, 'Account and limits', rows);
+  if (snapshot.fileSizeMb != null) limits.unshift(['Max attachment size', `${snapshot.fileSizeMb} MB`]);
+  if (snapshot.blocked.length) limits.push(['Blocked features', snapshot.blocked.map(formatFeature).join(', ')]);
+  appendInspectorGroup(panel, 'Limits', limits);
+
   const footer = document.createElement('p');
-  footer.className = 'cgpt-inspector-note';
-  footer.textContent = snapshot.at
-    ? `Conversation response observed at ${new Date(snapshot.at).toLocaleTimeString()}.`
-    : 'Waiting for conversation data from ChatGPT.';
+  footer.className = 'cgpt-inspector-footer';
+  footer.textContent = traffic ? `${traffic.toLocaleString()} API response${traffic === 1 ? '' : 's'} observed on this page` : 'Listening for ChatGPT API responses';
   panel.append(footer);
 }

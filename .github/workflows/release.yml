@@ -76,8 +76,8 @@ jobs:
         if: steps.version.outputs.should_release == 'true'
         run: |
           npm ci
-          npm test
           npm run build
+          npm test
 
       - name: Create release archive
         if: steps.version.outputs.should_release == 'true'

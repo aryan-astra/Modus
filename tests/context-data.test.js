@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContextSnapshot, conversationId, createTurnReader, observedEndpoint, projectResponse } from '../src/context-data.js';
+import { buildContextSnapshot, conversationId, createTurnReader, identifyResponse, observedEndpoint, projectResponse } from '../src/context-data.js';
 
 const origin = 'https://chatgpt.com';
 const assistant = (model, usage, extra = {}) => ({
@@ -12,10 +12,13 @@ describe('observed API metadata', () => {
   it('scopes observations to allowed same-origin endpoints and methods', () => {
     assert.deepEqual(observedEndpoint('/backend-api/f/conversation', 'POST', origin), { kind: 'turn' });
     assert.deepEqual(observedEndpoint('/backend-anon/conversation/chat-a?cache=1', 'GET', origin), { kind: 'conversation', id: 'chat-a' });
-    assert.equal(observedEndpoint('/backend-api/conversation/chat-a', 'PATCH', origin), null);
+    assert.deepEqual(observedEndpoint('/backend-api/conversation/chat-a', 'PATCH', origin), { kind: 'unclassified' });
     assert.equal(observedEndpoint('/backend-api/auth/session', 'GET', origin), null);
     assert.equal(observedEndpoint('https://other.example/backend-api/models', 'GET', origin), null);
+    assert.equal(observedEndpoint('/backend-api/sentinel/chat-requirements/prepare', 'POST', origin), null);
     assert.equal(conversationId('/g/g-example/c/WEB:chat-1'), 'WEB:chat-1');
+    assert.equal(conversationId('/c/local-chatgpt%3Achat-1'), 'local-chatgpt:chat-1');
+    assert.deepEqual(observedEndpoint('/backend-api/conversations/chat-a', 'GET', origin), { kind: 'conversation', id: 'chat-a' });
   });
 
   it('keeps response and default models separate, even for a discontinued reply model', () => {
@@ -49,6 +52,50 @@ describe('observed API metadata', () => {
     assert.equal(result.used, null);
     assert.equal(result.files, 2);
     assert.equal(conversation({ conversation_id: 'wrong', current_node: 'r', mapping: { r: {} } }), null);
+  });
+
+  it('recognizes an active paginated conversation when the API route changes', () => {
+    const response = { data: {
+      conversation_id: 'chat-a', current_node: 'reply', default_model_slug: 'auto',
+      messages: [
+        { id: 'system', author: { role: 'system' }, metadata: { model_slug: 'system-model' } },
+        { id: 'reply', ...assistant('selected-model', undefined, { resolved_model_slug: 'actual-model' }) },
+        { id: 'different', ...assistant('other-branch') },
+      ],
+      page_info: { has_previous_page: true },
+    } };
+    const observed = identifyResponse({ kind: 'unclassified' }, response);
+    assert.deepEqual(observed.endpoint, { kind: 'conversation', id: 'chat-a' });
+    const result = projectResponse(observed.endpoint, observed.data);
+    assert.equal(result.model, 'actual-model');
+    assert.equal(result.used, null);
+    assert.equal(result.files, null);
+    assert.equal(conversation({ ...response.data, current_node: 'different-page' }), null);
+    assert.equal(identifyResponse({ kind: 'conversation', id: 'different' }, response), null);
+    assert.equal(identifyResponse({ kind: 'unclassified' }, { model: 'ambiguous' }), null);
+  });
+
+  it('publishes the model after ChatGPT unhides the streamed assistant message', () => {
+    const read = createTurnReader();
+    const id = 'chat-a';
+    read({ type: 'resume_conversation_token', conversation_id: id, token: 'do-not-retain' });
+    const opening = read({ v: { conversation_id: id, message: {
+      id: 'reply', ...assistant(undefined, undefined, { is_visually_hidden_from_conversation: true }),
+    } } });
+    assert.equal(opening, null);
+    const visible = read({ o: 'patch', v: [
+      { p: '/message/metadata/is_visually_hidden_from_conversation', o: 'remove' },
+      { p: '/message/metadata', o: 'append', v: { model_slug: 'selected-model', resolved_model_slug: 'actual-model' } },
+    ] });
+    assert.equal(visible.facts.model, 'actual-model');
+    assert.equal(visible.facts.used, null);
+    assert.equal(read({ type: 'server_ste_metadata', metadata: { message_id: 'other', model_slug: 'unrelated' } }), null);
+    assert.equal(read({ type: 'message_stream_complete', conversation_id: id }).finished, true);
+    const limits = read({ type: 'conversation_detail_metadata', conversation_id: id,
+      default_model_slug: 'auto', limits_progress: [{ feature_name: 'messages', remaining: 3 }] });
+    assert.equal(limits.facts.requested, 'auto');
+    assert.equal(limits.facts.limits.limits[0].remaining, 3);
+    assert.doesNotMatch(JSON.stringify(limits), /do-not-retain/);
   });
 
   it('keeps account and quota facts available without inventing chat data', () => {

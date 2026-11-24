@@ -62,12 +62,12 @@ it('ships passive MAIN-world and isolated scripts without header access', async 
 it('replays early metadata, keeps conversations independent and applies local settings', async t => {
   const { dom, window, listeners, events } = fakePage('/c/test-chat');
   t.after(() => dom.window.close());
-  const path = '/backend-api/conversation/test-chat';
+  const path = '/backend-api/conversations/test-chat';
   const response = jsonResponse(path, {
-    current_node: 'r', mapping: { r: { message: {
-      author: { role: 'assistant' }, content: { parts: ['private prompt'] },
+    conversation_id: 'test-chat', current_node: 'r', messages: [{
+      id: 'r', author: { role: 'assistant' }, content: { parts: ['private reply'] },
       metadata: { model_slug: 'observed-reply', usage: { input_tokens: 1240 } },
-    } } },
+    }],
   });
   const original = Promise.resolve(response);
   let calls = 0;
@@ -76,21 +76,23 @@ it('replays early metadata, keeps conversations independent and applies local se
   assert.equal(window.fetch(path), original);
   assert.equal(await response.clone().json().then(data => data.current_node), 'r');
   await waitFor(() => events.find(event => event.kind === 'conversation'));
-  assert.ok(events.every(event => !JSON.stringify(event).includes('private prompt')));
+  assert.ok(events.every(event => !JSON.stringify(event).includes('private reply')));
   window.eval(content);
-  const badge = await waitFor(() => window.document.getElementById('cgpt-model-badge'));
+  const badge = await waitFor(() => window.document.getElementById('cgpt-activity-button'));
   assert.equal(badge.textContent.trim(), 'observed-reply');
-  assert.match(window.document.getElementById('cgpt-ctx-bar').textContent, /1,240/);
+  badge.click();
+  assert.match(window.document.getElementById('cgpt-ctx-popover').textContent, /1,240/);
   await waitFor(() => window.document.querySelector('#cgpt-icon-grid button'));
   assert.equal(window.document.querySelectorAll('#cgpt-icon-grid button').length, 1);
   assert.equal(window.document.querySelector('button[aria-haspopup="menu"]').textContent, 'More');
   window.history.pushState(null, '', '/c/unknown');
   window.dispatchEvent(new window.PopStateEvent('popstate'));
-  assert.equal(badge.getAttribute('aria-label'), 'Response model unavailable');
-  assert.match(window.document.getElementById('cgpt-ctx-bar').textContent, /Context/);
+  assert.equal(badge.getAttribute('aria-label'), 'Chat activity');
+  assert.equal(window.document.getElementById('cgpt-ctx-popover').hidden, true);
   listeners[0]({ modelBadge: { newValue: false } }, 'local');
-  assert.equal(badge.hidden, true);
-  assert.equal(window.document.getElementById('cgpt-ctx-bar').hidden, false);
+  assert.equal(badge.hidden, false);
+  listeners[0]({ contextBar: { newValue: false } }, 'local');
+  assert.equal(window.document.getElementById('cgpt-activity-button'), null);
   assert.equal(calls, 1);
 });
 

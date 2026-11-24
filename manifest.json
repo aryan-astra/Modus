@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Modus",
-  "version": "3.9.4",
+  "version": "3.9.5",
   "description": "Typing lag fix, bulk sidebar management, model badge, context awareness, inline chat rename, and export.",
   "permissions": [
     "storage"

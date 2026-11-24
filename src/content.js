@@ -310,10 +310,20 @@ function _deselectAll() {
   returnFocus?.focus({ preventScroll: true });
 }
 
+function _nativeControlText(node) {
+  if (node.nodeType === 3) return node.nodeValue;
+  if (node.nodeType !== 1 || node.matches('[aria-hidden="true"], [hidden], [inert], svg, kbd, script, style')) return '';
+  return [...node.childNodes].map(_nativeControlText).join('');
+}
+
 function _nativeControl(root, selector, label) {
+  const expected = label.trim().toLowerCase();
   return [...root.querySelectorAll(selector)].find(element => {
-    const name = element.getAttribute('aria-label') || element.textContent;
-    return name?.trim().toLowerCase() === label && element.getClientRects().length;
+    if (!element.getClientRects().length || element.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    const labelledBy = (element.getAttribute('aria-labelledby') || '').trim().split(/\s+/)
+      .map(id => element.ownerDocument.getElementById(id)).filter(Boolean).map(_nativeControlText).join(' ').trim();
+    const name = labelledBy || element.getAttribute('aria-label') || _nativeControlText(element);
+    return name.replace(/\s+/g, ' ').trim().toLowerCase() === expected;
   });
 }
 

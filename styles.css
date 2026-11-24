@@ -359,3 +359,15 @@ a.cgpt-bulk-item:has(> .cgpt-select-control):is(:hover,:focus-within,:has(input.
   .cgpt-select-mark .cgpt-icon, a.cgpt-bulk-item { transition: none; }
   .cgpt-topbtn:active, .cgpt-ui-button:enabled:active, .cgpt-grid-btn:active { transform: none; }
 }
+.cgpt-title-status {
+  position: fixed;
+  inset-block-start: 48px;
+  inset-inline-start: max(12px, 20vw);
+  z-index: 60;
+  padding: 6px 9px;
+  background: var(--color-bg-popover, var(--main-surface-secondary, #232323));
+  color: var(--color-text-primary, var(--text-primary, #fff));
+  border-radius: 6px;
+  font-size: 12px;
+  pointer-events: none;
+}

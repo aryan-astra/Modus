@@ -1,62 +1,128 @@
 :root {
   color-scheme: light dark;
+  /* The host measures the popup from a narrow initial viewport. Use an
+     intrinsic width instead of deriving the requested width from that viewport. */
+  width: 384px;
+  min-width: 384px;
   --ground: #fff;
   --ink: #191919;
-  --muted: #595959;
+  --muted: #5a5a5a;
   --hover: #00000009;
-  --on: #272727;
-  --off: #747474;
+  --rule: #00000015;
+  --on: #292929;
+  --off: #777;
   --knob: #fff;
-  --motion: 145ms ease-out;
+  --unit: 4px;
+  --motion: 140ms ease;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --ground: #191919;
     --ink: #f1f1f1;
-    --muted: #b4b4b4;
-    --hover: #ffffff10;
-    --on: #ededed;
+    --muted: #b7b7b7;
+    --hover: #ffffff12;
+    --rule: #ffffff1a;
+    --on: #ebebeb;
     --off: #727272;
-    --knob: #252525;
+    --knob: #222;
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
-  width: 246px; max-width: 100vw; margin: 0; background: var(--ground); color: var(--ink);
-  font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  width: inherit;
+  min-width: inherit;
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-.settings { padding: 9px 10px 10px; }
-.header { display: flex; align-items: center; gap: 7px; padding: 1px 2px 8px; }
-.header img { display: block; border-radius: 6px; flex: none; }
-.header h1 { font-size: 17px; font-weight: 650; letter-spacing: -.035em; margin: 0; }
-#ext-version { margin-inline-start: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-section + section { margin-top: 8px; }
-section h2 { font-size: 10px; color: var(--muted); font-weight: 600; margin: 0 0 2px 3px; }
-.toggle-row {
-  display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 3px;
-  cursor: pointer; border-radius: 5px; font-weight: 500;
+.settings { padding: calc(3 * var(--unit)); }
+.header {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--unit));
+  padding-bottom: calc(2 * var(--unit));
 }
-.toggle-row:is(:hover,:focus-within) { background: var(--hover); }
-.toggle-row span { flex: 1; min-width: 0; }
-.cgpt-icon { width: 13px; height: 13px; flex: none; color: var(--muted); }
-.toggle-row input {
-  appearance: none; position: relative; flex: none; width: 27px; height: 15px;
-  margin: 0; border: 0; border-radius: 20px; background: var(--off); cursor: inherit;
+.header img { display: block; flex: none; border-radius: 6px; }
+.header h1 { margin: 0; font-size: 18px; letter-spacing: -.035em; font-weight: 650; }
+#ext-version { margin-inline-start: auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.settings-columns {
+  display: grid;
+  grid-template-columns: 1fr 1.12fr;
+  align-items: start;
+  gap: calc(3 * var(--unit));
+}
+.settings-columns > section { min-width: 0; }
+.settings-columns h2 {
+  margin: 0 0 var(--unit) var(--unit);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+.setting {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 22px minmax(0, 1fr);
+  gap: var(--unit);
+  min-height: 28px;
+  padding-inline: var(--unit);
+  border-radius: 5px;
+}
+.setting:is(:hover,:focus-within) { background: var(--hover); }
+.setting label { cursor: pointer; font-weight: 520; white-space: nowrap; }
+.setting-hint {
+  display: grid;
+  place-items: center;
+  justify-self: start;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  color: var(--muted);
+  background: none;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: help;
+}
+.setting-hint:hover, .setting-hint[aria-expanded="true"] { color: var(--ink); }
+.setting input {
+  appearance: none;
+  justify-self: end;
+  position: relative;
+  width: 27px;
+  height: 15px;
+  margin: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--off);
+  cursor: pointer;
   transition: background-color var(--motion);
 }
-.toggle-row input::before {
-  content: ""; position: absolute; left: 2px; top: 2px; width: 11px; height: 11px;
-  border-radius: 50%; background: #fff; transition: transform var(--motion);
+.setting input::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform var(--motion);
 }
-.toggle-row input:checked { background: var(--on); }
-.toggle-row input:checked::before { transform: translateX(12px); background: var(--knob); }
-.toggle-row input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.toggle-row input:disabled { opacity: .55; cursor: wait; }
-#settings-status { color: var(--muted); margin: 5px 3px 0; }
-@media (prefers-reduced-motion: reduce) { .toggle-row input, .toggle-row input::before { transition: none; } }
+.setting input:checked { background: var(--on); }
+.setting input:checked::before { transform: translateX(12px); background: var(--knob); }
+.setting :is(button,input):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 5px; }
+.setting input:focus-visible { border-radius: 16px; }
+.setting input:disabled { opacity: .55; cursor: wait; }
+.settings-help { margin-top: var(--unit); padding: calc(2 * var(--unit)) var(--unit) 0; border-top: 1px solid var(--rule); min-height: 49px; }
+.settings-help strong { font-size: 11px; font-weight: 650; }
+.settings-help p, #settings-status { color: var(--muted); margin: var(--unit) 0 0; font-size: 11px; }
+@media (prefers-reduced-motion: reduce) { .setting input, .setting input::before { transition: none; } }
 @media (forced-colors: active) {
-  .toggle-row input { border: 1px solid ButtonText; }
-  .toggle-row input::before { forced-color-adjust: none; background: ButtonText; top: 1px; }
-  .toggle-row input:checked { background: Highlight; }
-  .toggle-row input:checked::before { background: HighlightText; }
+  .setting input { border: 1px solid ButtonText; }
+  .setting input::before { forced-color-adjust: none; background: ButtonText; top: 1px; }
+  .setting input:checked { background: Highlight; }
+  .setting input:checked::before { background: HighlightText; }
 }

@@ -14,20 +14,20 @@
       <h1>Modus</h1>
       <span id="ext-version"></span>
     </header>
-    <section aria-labelledby="activity-title">
-      <h2 id="activity-title">Activity</h2>
-      <label class="toggle-row" data-key="modelBadge" data-icon="activity"><span>Response model</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="contextBar" data-icon="rows"><span>Context usage</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="contextWarning" data-icon="pulse"><span>Context warning</span><input type="checkbox" role="switch" disabled></label>
-    </section>
-    <section aria-labelledby="workspace-title">
-      <h2 id="workspace-title">Workspace</h2>
-      <label class="toggle-row" data-key="lagFix" data-icon="pulse"><span>Long-chat rendering</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="compactSidebar" data-icon="sidebar"><span>Sidebar shortcuts</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="bulkActions" data-icon="archive"><span>Chat selection</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="dateGroups" data-icon="schedule"><span>Group by date</span><input type="checkbox" role="switch" disabled></label>
-      <label class="toggle-row" data-key="saveTranscripts" data-icon="download"><span>Save transcripts</span><input type="checkbox" role="switch" disabled></label>
-    </section>
+    <div class="settings-columns">
+      <section aria-labelledby="activity-title">
+        <h2 id="activity-title">Activity</h2>
+        <div id="activity-settings"></div>
+      </section>
+      <section aria-labelledby="workspace-title">
+        <h2 id="workspace-title">Workspace</h2>
+        <div id="workspace-settings"></div>
+      </section>
+    </div>
+    <aside class="settings-help" id="settings-help" aria-live="polite" aria-label="Setting details" hidden>
+      <strong id="help-title"></strong>
+      <p id="help-copy"></p>
+    </aside>
     <p id="settings-status" role="status" hidden></p>
   </main>
   <script type="module" src="popup.js"></script>

@@ -8,7 +8,7 @@ const groups = {
     ['contextWarning', 'Context warning', 'Shows an alert when the reported input reaches 90% of the reported context window.'],
   ],
   workspace: [
-    ['lagFix', 'Long-chat rendering', 'Lets the browser defer rendering older turns in legacy chats. ChatGPT manages rendering in newer chats.'],
+    ['lagFix', 'Long-chat rendering', 'Defers rendering older turns when they are offscreen. Chats already managed by ChatGPT’s virtualizer use its native rendering.'],
     ['compactSidebar', 'Sidebar shortcuts', 'Moves Images, Library, Explore, and other available tools into a compact icon strip.'],
     ['bulkActions', 'Chat selection', 'Adds checkboxes for exporting, archiving, or deleting chats shown in the sidebar.'],
     ['dateGroups', 'Group by date', 'Adds collapsible date headings using timestamps from ChatGPT.'],

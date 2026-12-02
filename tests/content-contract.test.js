@@ -360,3 +360,103 @@ it('applies rendering containment only to older turns in non-virtualized chats',
   listeners[0]({ lagFix: { newValue: true } }, 'local');
   assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 0);
 });
+
+it('opens the row-owned menu and confirms Delete chat while preserving its attached files', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const row = document.querySelector('a[href="/c/test-chat"]').parentElement;
+  row.insertAdjacentHTML('beforeend', '<button aria-label="Chat actions" aria-haspopup="menu" aria-expanded="false" id="row-options">More</button>');
+  const trigger = row.querySelector('button');
+  let deleted = false;
+  trigger.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    setTimeout(() => {
+      trigger.setAttribute('aria-expanded', 'true');
+      document.body.insertAdjacentHTML('beforeend', '<div role="menu" aria-labelledby="row-options"><div role="menuitem">Delete</div></div>');
+      document.querySelector('[role="menuitem"]').onclick = () => {
+        document.querySelector('[role="menu"]').remove();
+        trigger.setAttribute('aria-expanded', 'false');
+        document.body.insertAdjacentHTML('beforeend', '<div role="alertdialog" aria-label="Delete chat?"><label><input type="checkbox" checked>Also delete files uploaded or created in this chat</label><button>Cancel</button><button>Delete chat</button></div>');
+        const dialog = document.querySelector('[role="alertdialog"]');
+        dialog.lastElementChild.onclick = () => {
+          assert.equal(dialog.querySelector('input').checked, false);
+          deleted = true;
+          dialog.remove();
+          row.remove();
+        };
+      };
+    }, 20);
+  });
+  window.eval(content);
+  (await waitFor(() => row.querySelector('.cgpt-cb'))).click();
+  [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Delete').click();
+  const confirm = await waitFor(() => [...document.querySelectorAll('[role="dialog"] button')].find(button => button.textContent === 'Delete'));
+  confirm.click();
+  await waitFor(() => deleted && !document.getElementById('cgpt-action-bar'));
+});
+
+it('keeps a chat selected after an archive replaces its row without removing the chat', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const row = document.querySelector('a[href="/c/test-chat"]').parentElement;
+  row.insertAdjacentHTML('beforeend', '<button aria-label="Chat actions" aria-controls="owned-menu">More</button>');
+  row.querySelector('button').onclick = () => {
+    document.body.insertAdjacentHTML('beforeend', '<div role="menu" id="owned-menu"><button role="menuitem">Archive</button></div>');
+    const menu = document.querySelector('#owned-menu');
+    menu.firstElementChild.onclick = () => {
+      row.outerHTML = '<li><a href="/c/test-chat">Example</a></li>';
+      menu.remove();
+    };
+  };
+  window.eval(content);
+  (await waitFor(() => row.querySelector('.cgpt-cb'))).click();
+  [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Archive').click();
+  await waitFor(() => !row.isConnected);
+  assert.ok(document.querySelector('#cgpt-action-bar'));
+  await waitFor(() => document.querySelector('.cgpt-cb')?.checked);
+  assert.ok(document.querySelector('#cgpt-action-bar'));
+});
+
+it('does not present the preceding reply as the latest after a new turn fails', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  window.eval(content);
+  const badge = await waitFor(() => document.getElementById('cgpt-activity-button'));
+  const observe = (kind, phase, request, data) => window.postMessage({
+    source: 'cgpt-modus-net', kind, phase, request, revision: request, id: 'test-chat', at: Date.now(), data
+  }, window.location.origin);
+  observe('conversation', 'data', 1, { model: 'previous-model', used: 100 });
+  await waitFor(() => badge.dataset.responseModel === 'previous-model');
+  observe('turn', 'error', 2, null);
+  await waitFor(() => !badge.dataset.responseModel);
+});
+
+it('publishes XHR stream metadata before loadend without replaying partial frames', async t => {
+  const { dom, window, events } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  class StreamRequest extends window.EventTarget {
+    open(method, url) { this.responseURL = new URL(url, window.location.origin).href; }
+    getResponseHeader() { return 'text/event-stream'; }
+    send() { this.status = 200; this.readyState = 3; }
+    progress(text) {
+      this.responseText = text;
+      this.dispatchEvent(new window.Event('progress'));
+    }
+  }
+  window.XMLHttpRequest = StreamRequest;
+  window.eval(sniffer);
+  const request = new window.XMLHttpRequest();
+  request.open('POST', '/backend-api/f/conversation');
+  request.send();
+  const frame = 'data: {"conversation_id":"test-chat","message":{"id":"r","author":{"role":"assistant"},"metadata":{"model_slug":"xhr-live"}}}';
+  request.progress(frame);
+  assert.ok(!events.some(event => event.data?.model));
+  request.progress(frame + '\n\n');
+  await waitFor(() => events.find(event => event.data?.model === 'xhr-live'));
+  assert.equal(events.some(event => event.kind === 'turn' && event.phase === 'end'), false);
+  request.dispatchEvent(new window.Event('loadend'));
+  await waitFor(() => events.find(event => event.kind === 'turn' && event.phase === 'end'));
+});

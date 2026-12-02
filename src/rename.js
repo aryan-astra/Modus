@@ -105,7 +105,7 @@ function editTitle(record) {
 function showRenameError(title) {
   if (!title.isConnected) return;
   const status = document.createElement('span');
-  status.className = 'cgpt-title-status';
+  status.className = 'cgpt-title-status cgpt-surface cgpt-glass';
   status.setAttribute('role', 'status');
   status.textContent = 'Rename could not be confirmed. Try Chat actions.';
   title.after(status);

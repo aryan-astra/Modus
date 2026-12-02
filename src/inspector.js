@@ -115,8 +115,8 @@ function getInspector() {
         <span id="cgpt-badge-label">Activity</span>
         <span class="cgpt-activity-chevron">${modusIcon('chevron')}</span>
       </button>
-      <div id="cgpt-ctx-popover" class="cgpt-menu cgpt-surface" role="region" aria-labelledby="cgpt-activity-heading" tabindex="-1" hidden></div>
-      <div id="cgpt-ctx-warn" class="cgpt-context-warning cgpt-surface" hidden>
+      <div id="cgpt-ctx-popover" class="cgpt-menu cgpt-surface cgpt-glass" role="region" aria-labelledby="cgpt-activity-heading" tabindex="-1" hidden></div>
+      <div id="cgpt-ctx-warn" class="cgpt-context-warning cgpt-surface cgpt-glass" hidden>
         <span role="status">This reply used at least 90% of the reported context window.</span>
         <button type="button" aria-label="Dismiss context warning">&#215;</button>
       </div>`;

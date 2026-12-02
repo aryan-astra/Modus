@@ -19,6 +19,13 @@ function fakePage(path) {
   });
   const { window } = dom;
   window.Element.prototype.getClientRects = () => [{}];
+  if (!window.HTMLDialogElement.prototype.showModal) {
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+      this.dispatchEvent(new window.Event('close'));
+    };
+  }
   const events = [];
   const listeners = [];
   window.addEventListener('message', event => events.push(event.data));
@@ -391,8 +398,10 @@ it('opens the row-owned menu and confirms Delete chat while preserving its attac
   window.eval(content);
   (await waitFor(() => row.querySelector('.cgpt-cb'))).click();
   [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Delete').click();
-  const confirm = await waitFor(() => [...document.querySelectorAll('[role="dialog"] button')].find(button => button.textContent === 'Delete'));
-  confirm.click();
+  const sheet = await waitFor(() => document.querySelector('dialog.cgpt-bulk-modal[open]'));
+  assert.ok(sheet.classList.contains('cgpt-glass'));
+  assert.equal(sheet.querySelector('button[autofocus]').textContent, 'Cancel');
+  [...sheet.querySelectorAll('button')].find(button => button.textContent === 'Delete').click();
   await waitFor(() => deleted && !document.getElementById('cgpt-action-bar'));
 });
 
@@ -459,4 +468,25 @@ it('publishes XHR stream metadata before loadend without replaying partial frame
   assert.equal(events.some(event => event.kind === 'turn' && event.phase === 'end'), false);
   request.dispatchEvent(new window.Event('loadend'));
   await waitFor(() => events.find(event => event.kind === 'turn' && event.phase === 'end'));
+});
+
+
+it('uses the shared glass surface for chat selection and export and restores focus', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  window.eval(content);
+  (await waitFor(() => document.querySelector('.cgpt-cb'))).click();
+  const bar = await waitFor(() => document.getElementById('cgpt-action-bar'));
+  const activity = document.getElementById('cgpt-ctx-popover');
+  assert.ok(bar.classList.contains('cgpt-glass') && activity.classList.contains('cgpt-glass'));
+  const button = bar.querySelector('#cgpt-exp-btn');
+  button.focus();
+  button.click();
+  const sheet = document.getElementById('cgpt-export-sheet');
+  assert.ok(sheet.open && sheet.classList.contains('cgpt-glass'));
+  assert.equal(document.activeElement.value, 'md');
+  sheet.querySelector('.cgpt-export-close').click();
+  assert.equal(sheet.isConnected, false);
+  assert.equal(document.activeElement, button);
 });

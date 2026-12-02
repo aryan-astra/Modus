@@ -4,7 +4,7 @@ import { sidebarLandmark } from './compat/selectors.js';
 
 const observations = new Map();
 const conversationDates = new Map();
-const observationKinds = new Set(['conversation', 'turn', 'account', 'models', 'init', 'images', 'memory', 'instructions']);
+const observationKinds = new Set(['conversation', 'turn', 'account', 'models', 'init', 'images', 'memory', 'instructions', 'streamLimits']);
 let inspectorFrame = 0;
 let dismissedWarning;
 let traffic = 0;
@@ -27,7 +27,8 @@ function ingestObservation(event) {
     const count = item.data?.count;
     if (!Number.isSafeInteger(count) || count <= traffic) return;
     traffic = count;
-    if (traffic === 1) scheduleInspector();
+    const counter = document.querySelector('#cgpt-ctx-popover:not([hidden]) [data-modus-traffic]');
+    if (counter) counter.textContent = traffic.toLocaleString();
     return;
   }
 
@@ -45,6 +46,7 @@ function ingestObservation(event) {
   if (!observationKinds.has(item.kind) || (item.kind === 'conversation' && !item.id)) return;
   if (item.id != null && (typeof item.id !== 'string' || !/^[\w:-]{1,128}$/.test(item.id))) return;
   rememberObservation(item.kind, ['turn', 'conversation'].includes(item.kind) ? item.id : null, item);
+  if (item.kind === 'turn' && item.data?.limits) rememberObservation('streamLimits', null, { ...item, data: item.data.limits });
   if (item.kind === 'turn' && item.id && /^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId) && item.originId !== item.id) {
     rememberObservation('turn', item.originId, item);
   }
@@ -64,21 +66,19 @@ function observedConversation(id) {
   if (!id) return {};
   const history = observations.get(`conversation:${id}`);
   const turn = observations.get(`turn:${id}`);
-  if (!turn || turn.phase === 'error') return { data: history?.data, at: history?.at, status: history ? 'ready' : 'waiting' };
+  if (!turn) return { data: history?.data, at: history?.at, status: history ? 'ready' : 'waiting' };
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
-  const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt - 2000;
+  const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
   const detail = sameReply || newerDetail ? history.data : null;
-  const data = { requested: reply?.requested ?? history?.data?.requested };
+  const data = { requested: reply?.requested ?? detail?.requested };
   for (const field of ['model', 'used', 'output', 'total', 'files']) {
     data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {
     data,
-    limits: reply?.limits,
-    limitsAt: reply?.limits ? turn.at : null,
     at: data.model || data.used !== null || detail ? turn.at : null,
-    status: turn.phase === 'end' ? 'ready' : 'streaming',
+    status: turn.phase === 'end' || newerDetail ? 'ready' : turn.phase === 'error' ? 'waiting' : 'streaming',
   };
 }
 
@@ -86,14 +86,17 @@ function getInspectorSnapshot() {
   const chat = observedConversation(conversationId(location.pathname));
   const result = { conversation: chat.data };
   for (const kind of ['models', 'account', 'init', 'images', 'memory', 'instructions']) result[kind] = observations.get(`${kind}:`)?.data;
-  if (chat.limits) result.init = {
-    ...result.init, ...chat.limits, fileSizeMb: chat.limits.fileSizeMb ?? result.init?.fileSizeMb,
-  };
+  const init = observations.get('init:');
+  const streamLimits = observations.get('streamLimits:');
+  const liveLimits = streamLimits && (!init || streamLimits.request >= init.request) ? streamLimits : init;
+  if (liveLimits === streamLimits && streamLimits) {
+    result.init = { ...streamLimits.data, fileSizeMb: streamLimits.data.fileSizeMb ?? result.init?.fileSizeMb };
+  }
   return {
     ...buildContextSnapshot(result),
     status: chat.status ?? 'waiting',
     at: chat.at,
-    limitsAt: chat.limitsAt ?? observations.get('init:')?.at,
+    limitsAt: liveLimits?.at,
     uploadsAt: observations.get('images:')?.at,
   };
 }
@@ -281,7 +284,8 @@ function renderInspector() {
   const button = inspector.querySelector('.cgpt-topbtn');
   const label = _s.modelBadge && snapshot.model ? snapshot.model : 'Activity';
   button.hidden = !_s.modelBadge && !_s.contextBar;
-  button.querySelector('#cgpt-badge-label').textContent = label;
+  const caption = button.querySelector('#cgpt-badge-label');
+  if (caption.textContent !== label) caption.textContent = label;
   if (snapshot.model) button.dataset.responseModel = snapshot.model;
   else delete button.dataset.responseModel;
   button.title = 'Chat activity';
@@ -363,6 +367,7 @@ function inspectorRows(rows) {
     term.textContent = label;
     const detail = document.createElement('dd');
     detail.textContent = value;
+    if (label === 'Page responses observed') detail.dataset.modusTraffic = '';
     row.append(term, detail);
     list.append(row);
   }
@@ -466,7 +471,7 @@ function renderInspectorDetails(panel, snapshot) {
     ['Saved memories', tokens(snapshot.memory?.count)],
     ['Custom instructions', snapshot.instructions?.enabled == null ? null : snapshot.instructions.enabled ? 'On' : 'Off'],
     ['Blocked features', snapshot.blocked.length ? snapshot.blocked.map(formatFeature).join(', ') : null],
-    ['Responses observed', tokens(traffic || null)],
+    ['Page responses observed', traffic.toLocaleString()],
   ], snapshot.plan, previous);
 
   if (conversationId(location.pathname)) {

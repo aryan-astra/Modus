@@ -1,161 +1,93 @@
-// Generate extension icon PNGs programmatically.
-// Pure JS PNG encoder — no native dependencies needed.
-// Creates pixel-perfect C-grid logos at 48x48 and 128x128.
+import { writeFileSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
 
-import { createWriteStream } from 'fs';
-import { deflateSync } from 'zlib';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-function crc32(buf) {
+function chunk(type, data) {
+  const payload = Buffer.concat([Buffer.from(type), data]);
   let crc = -1;
-  for (let i = 0; i < buf.length; i++) {
-    crc ^= buf[i];
-    for (let j = 0; j < 8; j++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
+  for (const byte of payload) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
   }
-  return (crc ^ -1) >>> 0;
+  const length = Buffer.alloc(4);
+  const checksum = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  checksum.writeUInt32BE((crc ^ -1) >>> 0);
+  return Buffer.concat([length, payload, checksum]);
 }
 
-function writeChunk(stream, type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  stream.write(len);
-  stream.write(type);
-  stream.write(data);
-  const crcBuf = Buffer.alloc(4);
-  const typeAndData = Buffer.concat([Buffer.from(type), data]);
-  crcBuf.writeUInt32BE(crc32(typeAndData));
-  stream.write(crcBuf);
+function roundedRect(x, y, left, top, right, bottom, radius) {
+  const dx = Math.max(left + radius - x, 0, x - right + radius);
+  const dy = Math.max(top + radius - y, 0, y - bottom + radius);
+  return dx * dx + dy * dy <= radius * radius;
 }
 
-function drawRoundedRect(pixels, w, x, y, size, radius, color) {
-  // Draw a rounded rectangle filled with color
-  for (let py = y; py < y + size; py++) {
-    for (let px = x; px < x + size; px++) {
-      // Check if this pixel is within the rounded rect
-      let inside = true;
-      const corners = [
-        [x, y], [x + size, y], [x, y + size], [x + size, y + size]
-      ];
-      for (const [cx, cy] of corners) {
-        const dx = px - cx;
-        const dy = py - cy;
-        // Check if in a corner region
-        const inCornerX = (px < x + radius || px >= x + size - radius);
-        const inCornerY = (py < y + radius || py >= y + size - radius);
-        if (inCornerX && inCornerY) {
-          // Find the nearest corner center
-          const cornerCx = px < x + size/2 ? x + radius : x + size - 1 - radius;
-          const cornerCy = py < y + size/2 ? y + radius : y + size - 1 - radius;
-          const dist = Math.sqrt((px - cornerCx) ** 2 + (py - cornerCy) ** 2);
-          if (dist > radius) inside = false;
+function bracket(x, y, outline) {
+  return roundedRect(x, y, 11 - outline, 16 - outline, 25 + outline, 112 + outline, 4 + outline) ||
+    roundedRect(x, y, 11 - outline, 16 - outline, 46 + outline, 31 + outline, 4 + outline) ||
+    roundedRect(x, y, 11 - outline, 97 - outline, 46 + outline, 112 + outline, 4 + outline);
+}
+
+const dots = [
+  [48, 47, 4.7], [64, 47, 5.3], [80, 47, 4.7],
+  [48, 64, 4.7], [64, 64, 7.6], [80, 64, 4.7],
+  [48, 81, 4.7], [64, 81, 5.3], [80, 81, 4.7],
+];
+
+function sample(x, y, size) {
+  const edge = Math.min(x, 128 - x);
+  if (bracket(edge, y, 0)) {
+    const blend = (y - 16) / 96;
+    return [Math.round(99 - 42 * blend), Math.round(155 - 44 * blend), Math.round(250 - 17 * blend), 255];
+  }
+  if (bracket(edge, y, 1.7)) return [32, 65, 156, 255];
+
+  for (const [cx, cy, radius] of dots) {
+    if (size <= 16 && (cx !== 64 || cy !== 64)) continue;
+    const distance = Math.hypot(x - cx, y - cy);
+    if (distance <= radius) return cx === 64 && cy === 64 ? [62, 121, 252, 255] : [91, 143, 241, 255];
+    if (distance <= radius + (size > 32 ? 2.4 : 0)) return [110, 170, 255, 65];
+  }
+  return [0, 0, 0, 0];
+}
+
+function createIcon(size) {
+  const stride = size * 4 + 1;
+  const rows = Buffer.alloc(size * stride);
+  const steps = size > 128 ? 2 : 4;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const sum = [0, 0, 0, 0];
+      for (let sy = 0; sy < steps; sy++) {
+        for (let sx = 0; sx < steps; sx++) {
+          const [r, g, b, alpha] = sample(
+            (x + (sx + 0.5) / steps) * 128 / size,
+            (y + (sy + 0.5) / steps) * 128 / size, size
+          );
+          sum[0] += r * alpha;
+          sum[1] += g * alpha;
+          sum[2] += b * alpha;
+          sum[3] += alpha;
         }
       }
-      if (inside) {
-        const idx = (py * w + px) * 4;
-        pixels[idx] = color[0];
-        pixels[idx+1] = color[1];
-        pixels[idx+2] = color[2];
-        pixels[idx+3] = 255;
-      }
+      if (!sum[3]) continue;
+      const offset = y * stride + 1 + x * 4;
+      for (let channel = 0; channel < 3; channel++) rows[offset + channel] = Math.round(sum[channel] / sum[3]);
+      rows[offset + 3] = Math.round(sum[3] / steps ** 2);
     }
   }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8;
+  header[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
-function generatePng(width, height, drawFn, outputPath) {
-  const pixels = Buffer.alloc(width * height * 4);
-  // Fill black background
-  for (let i = 0; i < pixels.length; i += 4) {
-    pixels[i] = 0; pixels[i+1] = 0; pixels[i+2] = 0; pixels[i+3] = 255;
-  }
-  drawFn(pixels, width, height);
-
-  // Convert to RGBA PNG
-  const rows = [];
-  for (let y = 0; y < height; y++) {
-    rows.push(Buffer.from([0])); // filter: none
-    rows.push(pixels.slice(y * width * 4, (y + 1) * width * 4));
-  }
-  const raw = Buffer.concat(rows);
-  const compressed = deflateSync(raw);
-
-  const stream = createWriteStream(outputPath);
-  // PNG signature
-  stream.write(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-
-  // IHDR
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;  // bit depth
-  ihdr[9] = 6;  // color type: RGBA
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
-  writeChunk(stream, 'IHDR', ihdr);
-
-  // IDAT
-  writeChunk(stream, 'IDAT', compressed);
-
-  // IEND
-  writeChunk(stream, 'IEND', Buffer.alloc(0));
-
-  stream.end();
+for (const size of [16, 32, 48, 128, 512]) {
+  writeFileSync(new URL('../assets/modus-' + size + 'x' + size + '.png', import.meta.url), createIcon(size));
 }
-
-// 48x48 icon: C-grid only (no text — too small)
-function draw48(pixels, w, h) {
-  const gridSize = 36; // total grid size
-  const gap = 3; // gap between squares
-  const cellSize = (gridSize - gap * 2) / 3;
-  const offsetX = (w - gridSize) / 2;
-  const offsetY = (h - gridSize) / 2;
-  const radius = Math.max(2, cellSize * 0.2);
-
-  const positions = [
-    [0, 0], [1, 0], [2, 0],   // row 1: all 3
-    [0, 1], [1, 1],            // row 2: left 2 only (right empty = C opening)
-    [0, 2], [1, 2], [2, 2],   // row 3: all 3
-  ];
-
-  const white = [255, 255, 255];
-  for (const [col, row] of positions) {
-    const x = Math.round(offsetX + col * (cellSize + gap));
-    const y = Math.round(offsetY + row * (cellSize + gap));
-    drawRoundedRect(pixels, w, x, y, Math.round(cellSize), radius, white);
-  }
-}
-
-// 128x128 icon: C-grid only, larger (same design as 48, no text — cleaner at all sizes)
-function draw128(pixels, w, h) {
-  const gridSize = 100;
-  const gap = 8;
-  const cellSize = (gridSize - gap * 2) / 3;
-  const offsetX = (w - gridSize) / 2;
-  const offsetY = (h - gridSize) / 2;
-  const radius = Math.max(4, cellSize * 0.2);
-
-  const positions = [
-    [0, 0], [1, 0], [2, 0],
-    [0, 1], [1, 1],
-    [0, 2], [1, 2], [2, 2],
-  ];
-
-  const white = [255, 255, 255];
-  for (const [col, row] of positions) {
-    const x = Math.round(offsetX + col * (cellSize + gap));
-    const y = Math.round(offsetY + row * (cellSize + gap));
-    drawRoundedRect(pixels, w, x, y, Math.round(cellSize), radius, white);
-  }
-}
-
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const assetsDir = path.join(root, 'assets');
-
-generatePng(48, 48, draw48, path.join(assetsDir, 'chatgpt-enhanced-48_logo.png'));
-console.log('Generated: assets/chatgpt-enhanced-48_logo.png (48x48)');
-
-generatePng(128, 128, draw128, path.join(assetsDir, 'chatgpt-enhanced-128_logo.png'));
-console.log('Generated: assets/chatgpt-enhanced-128_logo.png (128x128)');

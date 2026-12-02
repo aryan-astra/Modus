@@ -2,9 +2,11 @@
   color-scheme: light dark;
   /* The host measures the popup from a narrow initial viewport. Use an
      intrinsic width instead of deriving the requested width from that viewport. */
-  width: 384px;
-  min-width: 384px;
-  --ground: #fff;
+  width: 344px;
+  --ground: #fbfbfc;
+  --tab-strip: #efeff1;
+  --tab-active: #fff;
+  --focus: #3a62b9;
   --ink: #191919;
   --muted: #5a5a5a;
   --hover: #00000009;
@@ -12,7 +14,6 @@
   --on: #292929;
   --off: #777;
   --knob: #fff;
-  --unit: 4px;
   --motion: 140ms ease;
   --release-bg: #edf3ff;
   --release-icon-bg: #dce7ff;
@@ -20,7 +21,10 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #191919;
+    --ground: #1a1b20;
+    --tab-strip: #14151a;
+    --tab-active: #303139;
+    --focus: #becfff;
     --ink: #f1f1f1;
     --muted: #b7b7b7;
     --hover: #ffffff12;
@@ -37,18 +41,17 @@
 [hidden] { display: none !important; }
 body {
   width: inherit;
-  min-width: inherit;
   margin: 0;
   background: var(--ground);
   color: var(--ink);
   font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-.settings { padding: calc(3 * var(--unit)); }
+.settings { padding: 14px 14px 10px; }
 .header {
   display: flex;
   align-items: center;
   gap: calc(2 * var(--unit));
-  padding-bottom: calc(2 * var(--unit));
+  padding-bottom: 12px;
 }
 .header img { display: block; flex: none; border-radius: 6px; }
 .header h1 { margin: 0; font-size: 18px; letter-spacing: -.035em; font-weight: 650; }
@@ -94,52 +97,72 @@ body {
   from { opacity: 0; transform: translateY(-5px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.settings-columns {
+.settings-tabs {
   display: grid;
-  grid-template-columns: 1fr 1.12fr;
-  align-items: start;
-  gap: calc(3 * var(--unit));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+  gap: 3px;
+  margin-bottom: 5px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--tab-strip);
 }
-.settings-columns > section { min-width: 0; }
-.settings-columns h2 {
-  margin: 0 0 var(--unit) var(--unit);
+.settings-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 29px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 620;
   color: var(--muted);
-  font-size: 10px;
-  font-weight: 650;
+  background: transparent;
+  cursor: pointer;
+}
+.settings-tabs button:hover { color: var(--ink); }
+.settings-tabs button[aria-selected="true"] {
+  border-color: var(--rule);
+  color: var(--ink);
+  background: var(--tab-active);
+}
+.settings-tabs svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .setting {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  grid-template-columns: auto 22px minmax(0, 1fr);
-  gap: var(--unit);
-  min-height: 28px;
-  padding-inline: var(--unit);
-  border-radius: 5px;
+  gap: 8px;
+  min-height: 41px;
+  padding-inline: 6px;
+  border-radius: 6px;
 }
+.setting + .setting { border-top: 1px solid var(--rule); }
 .setting:is(:hover,:focus-within) { background: var(--hover); }
-.setting label { cursor: pointer; font-weight: 520; white-space: nowrap; }
-.setting-hint {
+.setting label {
   display: grid;
-  place-items: center;
-  justify-self: start;
-  width: 22px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  color: var(--muted);
-  background: none;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 650;
-  cursor: help;
+  gap: 1px;
+  padding-block: 5px;
+  cursor: pointer;
+  font-weight: 600;
 }
-.setting-hint:hover, .setting-hint[aria-expanded="true"] { color: var(--ink); }
+.setting small { color: var(--muted); font-size: 11px; font-weight: 400; }
 .setting input {
   appearance: none;
-  justify-self: end;
   position: relative;
-  width: 27px;
-  height: 15px;
+  width: 30px;
+  height: 17px;
   margin: 0;
   border: 0;
   border-radius: 16px;
@@ -150,8 +173,8 @@ body {
 .setting input::before {
   content: "";
   position: absolute;
-  left: 2px;
-  top: 2px;
+  left: 3px;
+  top: 3px;
   width: 11px;
   height: 11px;
   border-radius: 50%;
@@ -159,20 +182,21 @@ body {
   transition: transform var(--motion);
 }
 .setting input:checked { background: var(--on); }
-.setting input:checked::before { transform: translateX(12px); background: var(--knob); }
-.setting :is(button,input):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 5px; }
-.setting input:focus-visible { border-radius: 16px; }
-.setting input:disabled { opacity: .55; cursor: wait; }
-.settings-help { margin-top: var(--unit); padding: calc(2 * var(--unit)) var(--unit) 0; border-top: 1px solid var(--rule); min-height: 49px; }
-.settings-help strong { font-size: 11px; font-weight: 650; }
-.settings-help p, #settings-status { color: var(--muted); margin: var(--unit) 0 0; font-size: 11px; }
+.setting input:checked::before { transform: translateX(13px); background: var(--knob); }
+.settings-tabs button:focus-visible, .setting input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.setting input:is(:disabled,[aria-disabled="true"]) { opacity: .55; cursor: wait; }
+#settings-status { color: var(--muted); margin: 8px 6px 0; font-size: 11px; }
 @media (prefers-reduced-motion: reduce) {
   .release-notice { animation: none; }
   .setting input, .setting input::before { transition: none; }
 }
 @media (forced-colors: active) {
   .setting input { border: 1px solid ButtonText; }
-  .setting input::before { forced-color-adjust: none; background: ButtonText; top: 1px; }
+  .setting input::before { forced-color-adjust: none; background: ButtonText; top: 2px; left: 2px; }
+  .settings-tabs button[aria-selected="true"] { border-color: ButtonText; }
   .setting input:checked { background: Highlight; }
   .setting input:checked::before { background: HighlightText; }
 }

@@ -27,20 +27,18 @@
       <a id="release-link" target="_blank" rel="noopener noreferrer">View release <span aria-hidden="true">↗</span></a>
     </aside>
     <span id="release-announcement" class="visually-hidden" role="status"></span>
-    <div class="settings-columns">
-      <section aria-labelledby="activity-title">
-        <h2 id="activity-title">Activity</h2>
-        <div id="activity-settings"></div>
-      </section>
-      <section aria-labelledby="workspace-title">
-        <h2 id="workspace-title">Workspace</h2>
-        <div id="workspace-settings"></div>
-      </section>
+    <div class="settings-tabs" role="tablist" aria-label="Modus settings">
+      <button type="button" role="tab" id="activity-tab" aria-controls="activity-settings" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17v-4m5 4V7m6 10v-7m5 7V4"/></svg>
+        Activity
+      </button>
+      <button type="button" role="tab" id="workspace-tab" aria-controls="workspace-settings" aria-selected="false" tabindex="-1">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        Workspace
+      </button>
     </div>
-    <aside class="settings-help" id="settings-help" aria-live="polite" aria-label="Setting details" hidden>
-      <strong id="help-title"></strong>
-      <p id="help-copy"></p>
-    </aside>
+    <section class="settings-panel" id="activity-settings" role="tabpanel" aria-labelledby="activity-tab"></section>
+    <section class="settings-panel" id="workspace-settings" role="tabpanel" aria-labelledby="workspace-tab" hidden></section>
     <p id="settings-status" role="status" hidden></p>
   </main>
   <script type="module" src="popup.js"></script>

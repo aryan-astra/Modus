@@ -568,3 +568,23 @@ it('shows temporary replies on their ID-less page and reads metadata after strea
   navigate('/?temporary-chat=true');
   assert.equal(badge.dataset.responseModel, undefined);
 });
+
+
+it('uses a saved chat date until the sidebar list provides its own', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const path = '/backend-api/conversations/test-chat';
+  window.fetch = async url => url === path ? jsonResponse(url, {
+    conversation_id: 'test-chat', current_node: 'r', update_time: new Date().toISOString(),
+    messages: [{ id: 'r', author: { role: 'assistant' } }],
+  }) : jsonResponse(url, { items: [{ id: 'test-chat', update_time: '2010-01-01T00:00:00Z' }] });
+  window.eval(sniffer);
+  window.eval(content);
+  await window.fetch(path);
+  await waitFor(() => document.querySelector('[data-cgpt-dg-hdr="Today"]'));
+  await window.fetch('/backend-api/conversations');
+  await waitFor(() => document.querySelector('[data-cgpt-dg-hdr="Older"]'));
+  await window.fetch(path);
+  assert.equal(document.querySelector('[data-cgpt-dg-hdr="Today"]'), null);
+});

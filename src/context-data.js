@@ -128,6 +128,7 @@ function summarizeConversation(data, messages, complete) {
     requested: firstText(data, ['default_model_slug', 'model_slug']),
     total: reply?.total ?? contextWindow(data),
     files: complete && reportsAttachments ? count : null,
+    activityTime: messageTime(data.update_time) ?? messageTime(data.create_time),
   };
 }
 
@@ -226,8 +227,8 @@ export function projectResponse(endpoint, data) {
       if (!Array.isArray(items)) return null;
       return items.slice(0, 500).flatMap(item => {
         const id = chatIdentifier(item?.id);
-        const time = item?.update_time ?? item?.create_time;
-        return id && (typeof time === 'string' || Number.isFinite(time)) ? [{ id, time }] : [];
+        const time = messageTime(item?.update_time) ?? messageTime(item?.create_time);
+        return id && time !== null ? [{ id, time }] : [];
       });
     }
     default: return null;

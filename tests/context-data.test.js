@@ -135,3 +135,12 @@ describe('observed API metadata', () => {
   });
 
 });
+
+it('withdraws metadata when a previously visible reply becomes hidden', () => {
+  const read = createTurnReader();
+  const first = read({ conversation_id: 'chat', message: { id: 'r', ...assistant('model') } });
+  assert.equal(first.facts.model, 'model');
+  assert.equal(read({ p: '/message/content/parts/0', o: 'append', v: 'text' }), null);
+  assert.equal(read({ p: '/message/metadata/is_visually_hidden_from_conversation', o: 'replace', v: true }).facts, null);
+  assert.equal(read({ p: '/message/metadata/is_visually_hidden_from_conversation', o: 'remove' }).facts.model, 'model');
+});

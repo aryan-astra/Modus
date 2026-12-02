@@ -11,9 +11,15 @@ function chatIdentifier(value) {
 }
 
 export const SNIFF_SOURCE = 'cgpt-modus-net';
+export const temporaryChatKey = '@temporary';
 
 export function conversationId(pathname) {
   return chatIdentifier(pathname?.match(/\/(?:c|uc)\/([^/?#]+)\/?$/)?.[1]);
+}
+
+export function observedChatKey(pathname, search) {
+  return conversationId(pathname) ??
+    (pathname === '/' && new URLSearchParams(search).get('temporary-chat') === 'true' ? temporaryChatKey : null);
 }
 
 export function observedEndpoint(input, method, origin) {
@@ -229,7 +235,9 @@ export function createTurnReader() {
   }
 
   function publishActive() {
-    if (active && !active.hidden) reply = active.facts;
+    if (!active) return;
+    if (!active.hidden) reply = active.facts;
+    else if (reply === active.facts) reply = null;
   }
 
   function read(value) {
@@ -283,6 +291,9 @@ export function createTurnReader() {
   }
 
   return value => {
+    // Text-only deltas cannot change the metadata snapshot.
+    if (typeof value?.p === 'string' && value.p.startsWith('/message/content/') &&
+        !value.message && !value.conversation_id && !value.type && previous) return null;
     read(value);
     const facts = reply || requested || limits ? { ...reply, ...(requested && { requested }), ...(limits && { limits }) } : null;
     const result = { id, facts, ...(finished && { finished }) };

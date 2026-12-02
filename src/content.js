@@ -11,8 +11,8 @@
 import { findSidebarRoot, findHistorySidebar, sidebarChatLinks, sidebarLandmark } from './compat/selectors.js';
 import { setupTitleRename } from './rename.js';
 import { modusIcon } from './ui-icons.js';
-import { conversationId } from './context-data.js';
-import { renderInspector, positionInspector, closeInspectorDetails, conversationDates } from './inspector.js';
+import { conversationId, observedChatKey, temporaryChatKey } from './context-data.js';
+import { renderInspector, positionInspector, closeInspectorDetails, conversationDates, forgetTemporaryActivity } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings } from './settings.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
@@ -42,10 +42,6 @@ function _extCtxOk() {
   if (_dead) return false;
   try { return !!chrome.runtime?.id; }
   catch { _dead = true; return false; }
-}
-function _killScript() {
-  _dead = true;
-  try { _mutObs?.disconnect(); } catch {}
 }
 function _isCtxErr(e) {
   const msg = (e?.message || String(e) || '').toLowerCase();
@@ -906,6 +902,7 @@ async function _runExport(format, ids, progress, printWindow) {
 let refreshFrame = 0;
 let logTimer = 0;
 let lastPath = location.pathname;
+let lastActivityChat = observedChatKey(lastPath, location.search);
 
 function scheduleLog() {
   clearTimeout(logTimer);
@@ -932,8 +929,11 @@ function scheduleRefresh() {
 }
 
 function _onNav() {
-  if (!_uiReady || lastPath === location.pathname) return;
+  const chat = observedChatKey(location.pathname, location.search);
+  if (!_uiReady || lastPath === location.pathname && lastActivityChat === chat) return;
+  if (lastActivityChat === temporaryChatKey) forgetTemporaryActivity();
   lastPath = location.pathname;
+  lastActivityChat = chat;
   closeInspectorDetails();
   setupTitleRename();
   scheduleRefresh();
@@ -992,9 +992,8 @@ function observePageChanges() {
 
 window.navigation?.addEventListener('currententrychange', _onNav);
 window.addEventListener('popstate', _onNav);
-window.addEventListener('resize', () => { positionInspector(); scheduleRefresh(); });
+window.addEventListener('resize', scheduleRefresh);
 document.addEventListener('fullscreenchange', scheduleRefresh);
-document.addEventListener('pointerup', () => { if (_uiReady) scheduleRefresh(); });
 
 // ---------------------------------------------------------------------------
 // SETTINGS

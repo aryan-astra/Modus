@@ -341,7 +341,7 @@ it('puts date headings outside native chat rows and collapses the row and its ac
   row.innerHTML = '<div><a href="/c/test-chat">Example</a></div><div><button aria-label="Chat actions">More</button></div>';
   window.eval(content);
   await waitFor(() => document.getElementById('cgpt-activity-button'));
-  listeners[0]({ bulkActions: { newValue: false }, dateGroups: { newValue: true } }, 'local');
+  listeners[0]({ bulkActions: { newValue: false } }, 'local');
   window.postMessage({ source: 'cgpt-modus-net', kind: 'conversations', phase: 'data', request: 1, revision: 1, at: Date.now(),
     data: [{ id: 'test-chat', time: new Date().toISOString() }] }, window.location.origin);
   const group = await waitFor(() => document.querySelector('[data-cgpt-dg-hdr]'));
@@ -349,6 +349,9 @@ it('puts date headings outside native chat rows and collapses the row and its ac
   group.querySelector('button').click();
   assert.equal(row.classList.contains('cgpt-dg-hidden'), true);
   assert.equal(group.querySelector('button').getAttribute('aria-expanded'), 'false');
+  listeners[0]({ dateGroups: { newValue: false } }, 'local');
+  assert.equal(document.querySelector('[data-cgpt-dg-hdr]'), null);
+  assert.equal(row.classList.contains('cgpt-dg-hidden'), false);
 });
 
 it('applies rendering containment only to older turns in non-virtualized chats', async t => {
@@ -489,4 +492,79 @@ it('uses the shared glass surface for chat selection and export and restores foc
   sheet.querySelector('.cgpt-export-close').click();
   assert.equal(sheet.isConnected, false);
   assert.equal(document.activeElement, button);
+});
+
+
+it('shows a warning-only panel and alerts only at 90% of reported context', async t => {
+  const { dom, window, listeners } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  window.eval(content);
+  const badge = await waitFor(() => document.getElementById('cgpt-activity-button'));
+  listeners[0]({ contextWarning: { newValue: true }, contextBar: { newValue: false }, modelBadge: { newValue: false } }, 'local');
+  assert.equal(badge.hidden, false);
+  badge.click();
+  const panel = document.getElementById('cgpt-ctx-popover');
+  const toast = document.getElementById('cgpt-ctx-warn');
+  assert.match(panel.textContent, /Warning needs both input tokens and a context window/);
+  assert.equal(toast.hidden, true);
+
+  let revision = 0;
+  const observe = (request, used, total) => window.postMessage({
+    source: 'cgpt-modus-net', kind: 'turn', phase: 'data', request, revision: ++revision, id: 'test-chat',
+    at: Date.now(), data: { used, total }
+  }, window.location.origin);
+  observe(1, 899, 1000);
+  await waitFor(() => panel.textContent.includes('Usage is below 90%'));
+  assert.equal(toast.hidden, true);
+  observe(1, 900, 1000);
+  await waitFor(() => panel.textContent.includes('at least 90% used'));
+  assert.equal(toast.hidden, false);
+  toast.querySelector('button').click();
+  const originalStatus = panel.querySelector('.cgpt-warning-status');
+  observe(1, 925, 1000);
+  await waitFor(() => !originalStatus.isConnected);
+  assert.equal(toast.hidden, true);
+  observe(2, 950, 1000);
+  await waitFor(() => !toast.hidden);
+});
+
+it('shows temporary replies on their ID-less page and reads metadata after stream completion', async t => {
+  const { dom, window } = fakePage('/?temporary-chat=true');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const frames = [
+    { conversation_id: 'server-temp', message: {
+      id: 'reply-temp', author: { role: 'assistant' }, metadata: { model_slug: 'temporary-model' }
+    } },
+    { type: 'message_stream_complete' },
+    { type: 'conversation_detail_metadata', default_model_slug: 'requested-model',
+      limits_progress: [{ feature_name: 'deep_research', remaining: 4 }] },
+  ];
+  const streamed = new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''), {
+    headers: { 'Content-Type': 'text/event-stream' },
+  });
+  const path = '/backend-api/f/conversation';
+  Object.defineProperty(streamed, 'url', { value: 'https://chatgpt.com' + path });
+  window.fetch = async () => streamed;
+  window.eval(sniffer);
+  window.eval(content);
+  const badge = await waitFor(() => document.getElementById('cgpt-activity-button'));
+  await window.fetch(path, { method: 'POST' });
+  await waitFor(() => badge.dataset.responseModel === 'temporary-model');
+  badge.click();
+  const panel = document.getElementById('cgpt-ctx-popover');
+  await waitFor(() => panel.textContent.includes('4 left'));
+  assert.match(panel.textContent, /ChatGPT did not report token counts/);
+  assert.match(panel.textContent, /requested-model/);
+  assert.equal(panel.querySelector('#cgpt-activity-export'), null);
+
+  const navigate = path => {
+    window.history.pushState(null, '', path);
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+  };
+  navigate('/');
+  assert.equal(badge.dataset.responseModel, undefined);
+  navigate('/?temporary-chat=true');
+  assert.equal(badge.dataset.responseModel, undefined);
 });

@@ -1,4 +1,4 @@
-import { SNIFF_SOURCE, conversationId, observedEndpoint, identifyResponse, projectResponse, createTurnReader } from './context-data.js';
+import { SNIFF_SOURCE, conversationId, observedChatKey, observedEndpoint, identifyResponse, projectResponse, createTurnReader } from './context-data.js';
 
 if (!window.__modusNetworkObserver) {
   window.__modusNetworkObserver = true;
@@ -39,7 +39,7 @@ function observePageTraffic() {
   });
 
   function begin(endpoint) {
-    const request = { endpoint, sequence: ++sequence, startedAt: Date.now(), chat: conversationId(location.pathname) };
+    const request = { endpoint, sequence: ++sequence, startedAt: Date.now(), chat: observedChatKey(location.pathname, location.search) };
     if (endpoint?.kind === 'turn') emit(request, 'start', null, request.chat);
     return request;
   }
@@ -92,7 +92,6 @@ function observePageTraffic() {
         current = event;
         announced ||= Boolean(event.id && event.facts?.replyId);
         if (announced) emit(turnRequest, event.finished ? 'end' : 'data', event.facts, event.id ?? request.chat);
-        if (event.finished) closed = true;
       } catch { /* skip malformed event frames */ }
     }
 

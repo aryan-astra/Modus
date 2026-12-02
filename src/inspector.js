@@ -1,5 +1,5 @@
 import { modusIcon } from './ui-icons.js';
-import { SNIFF_SOURCE, conversationId, buildContextSnapshot, formatTokenCount } from './context-data.js';
+import { SNIFF_SOURCE, conversationId, observedChatKey, temporaryChatKey, buildContextSnapshot, formatTokenCount } from './context-data.js';
 import { sidebarLandmark } from './compat/selectors.js';
 
 const observations = new Map();
@@ -7,6 +7,17 @@ const conversationDates = new Map();
 const observationKinds = new Set(['conversation', 'turn', 'account', 'models', 'init', 'images', 'memory', 'instructions', 'streamLimits']);
 let inspectorFrame = 0;
 let dismissedWarning;
+let temporaryExitAt = 0;
+
+function forgetTemporaryActivity() {
+  temporaryExitAt = Date.now();
+  observations.delete('turn:' + temporaryChatKey);
+  dismissedWarning = undefined;
+}
+
+function activityChatKey() {
+  return observedChatKey(location.pathname, location.search);
+}
 let traffic = 0;
 
 function scheduleInspector() {
@@ -44,8 +55,15 @@ function ingestObservation(event) {
   }
 
   if (!observationKinds.has(item.kind) || (item.kind === 'conversation' && !item.id)) return;
-  if (item.id != null && (typeof item.id !== 'string' || !/^[\w:-]{1,128}$/.test(item.id))) return;
-  rememberObservation(item.kind, ['turn', 'conversation'].includes(item.kind) ? item.id : null, item);
+  const temporary = item.kind === 'turn' && item.originId === temporaryChatKey;
+  if (item.id != null && !(temporary && item.id === temporaryChatKey) &&
+      (typeof item.id !== 'string' || !/^[\w:-]{1,128}$/.test(item.id))) return;
+  if (temporary) {
+    if (activityChatKey() !== temporaryChatKey || !Number.isFinite(item.startedAt) || item.startedAt < temporaryExitAt) return;
+    rememberObservation('turn', temporaryChatKey, item);
+  } else {
+    rememberObservation(item.kind, ['turn', 'conversation'].includes(item.kind) ? item.id : null, item);
+  }
   if (item.kind === 'turn' && item.data?.limits) rememberObservation('streamLimits', null, { ...item, data: item.data.limits });
   if (item.kind === 'turn' && item.id && /^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId) && item.originId !== item.id) {
     rememberObservation('turn', item.originId, item);
@@ -66,7 +84,7 @@ function observedConversation(id) {
   if (!id) return {};
   const history = observations.get(`conversation:${id}`);
   const turn = observations.get(`turn:${id}`);
-  if (!turn) return { data: history?.data, at: history?.at, status: history ? 'ready' : 'waiting' };
+  if (!turn) return { data: history?.data, warningKey: history && id + ':' + history.request, status: history ? 'ready' : 'waiting' };
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
   const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
@@ -77,13 +95,13 @@ function observedConversation(id) {
   }
   return {
     data,
-    at: data.model || data.used !== null || detail ? turn.at : null,
+    warningKey: id + ':' + turn.request,
     status: turn.phase === 'end' || newerDetail ? 'ready' : turn.phase === 'error' ? 'waiting' : 'streaming',
   };
 }
 
 function getInspectorSnapshot() {
-  const chat = observedConversation(conversationId(location.pathname));
+  const chat = observedConversation(activityChatKey());
   const result = { conversation: chat.data };
   for (const kind of ['models', 'account', 'init', 'images', 'memory', 'instructions']) result[kind] = observations.get(`${kind}:`)?.data;
   const init = observations.get('init:');
@@ -95,7 +113,7 @@ function getInspectorSnapshot() {
   return {
     ...buildContextSnapshot(result),
     status: chat.status ?? 'waiting',
-    at: chat.at,
+    warningKey: chat.warningKey,
     limitsAt: liveLimits?.at,
     uploadsAt: observations.get('images:')?.at,
   };
@@ -133,7 +151,7 @@ function getInspector() {
       }
     });
     inspector.querySelector('.cgpt-context-warning button').addEventListener('click', () => {
-      dismissedWarning = observedConversation(conversationId(location.pathname)).at;
+      dismissedWarning = observedConversation(activityChatKey()).warningKey;
       inspector.querySelector('.cgpt-context-warning').hidden = true;
     });
     document.body.append(inspector);
@@ -229,7 +247,7 @@ function positionInspector() {
   setPixels('--cgpt-toolbar-max-width', Math.max(0, right - left));
   const buttonRect = button.getBoundingClientRect();
   const height = buttonRect.height || 36;
-  const width = button.hidden ? Math.min(36, right - left) : buttonRect.width || Math.min(120, right - left);
+  const width = buttonRect.width || Math.min(120, right - left);
   const bandBottom = contentTop + height * 2;
   const observed = [host, button, ...(main && main !== host ? [main] : [])];
   const occupied = [];
@@ -255,7 +273,7 @@ function positionInspector() {
     x = right - width;
   }
   const panelWidth = Math.min(286, right - left);
-  const panelTop = top + (button.hidden ? 0 : height + activityGap);
+  const panelTop = top + height + activityGap;
   inspector.toggleAttribute('data-positioned', right > left && panelTop < visible.bottom);
   setPixels('--cgpt-toolbar-left', x);
   setPixels('--cgpt-toolbar-top', top);
@@ -283,21 +301,23 @@ function renderInspector() {
   const inspector = getInspector();
   const button = inspector.querySelector('.cgpt-topbtn');
   const label = _s.modelBadge && snapshot.model ? snapshot.model : 'Activity';
-  button.hidden = !_s.modelBadge && !_s.contextBar;
   const caption = button.querySelector('#cgpt-badge-label');
   if (caption.textContent !== label) caption.textContent = label;
   if (snapshot.model) button.dataset.responseModel = snapshot.model;
   else delete button.dataset.responseModel;
   button.title = 'Chat activity';
   button.setAttribute('aria-label', label === 'Activity' ? 'Chat activity' : `Chat activity, response model ${label}`);
-  if (button.hidden) closeInspectorDetails();
   const panel = inspector.querySelector('.cgpt-menu');
   if (!panel.hidden) renderInspectorDetails(panel, snapshot);
 
-  const ratio = snapshot.used !== null && snapshot.total !== null ? snapshot.used / snapshot.total : null;
+  const ratio = contextRatio(snapshot);
   inspector.querySelector('.cgpt-context-warning').hidden =
-    !_s.contextWarning || ratio === null || ratio < 0.9 || snapshot.at === dismissedWarning;
+    !_s.contextWarning || ratio === null || ratio < 0.9 || snapshot.warningKey === dismissedWarning;
   positionInspector();
+}
+
+function contextRatio(snapshot) {
+  return snapshot.used !== null && snapshot.total > 0 ? snapshot.used / snapshot.total : null;
 }
 
 function resetLabel(value, observedAt) {
@@ -425,23 +445,35 @@ function renderInspectorDetails(panel, snapshot) {
   primary.textContent = _s.modelBadge && snapshot.model ? snapshot.model : 'Context';
   const usage = document.createElement('p');
   let summary = '';
+  const ratio = contextRatio(snapshot);
   if (_s.contextBar) {
     summary = [
       snapshot.used == null ? null : `${tokens(snapshot.used)} input`,
       snapshot.output == null ? null : `${tokens(snapshot.output)} output`,
       snapshot.total == null ? null : `${tokens(snapshot.total)} window`,
     ].filter(Boolean).join(' \u00B7 ');
+    if (summary && ratio === null) {
+      summary += snapshot.used == null ? ' · Input tokens not reported' : ' · Context window not reported';
+    }
     if (!summary) {
       summary = snapshot.status === 'streaming' ? 'Reading reply\u2026'
-        : snapshot.status === 'waiting' ? 'Waiting for a reply' : 'Token counts unavailable';
+        : snapshot.status === 'waiting' ? 'Waiting for a reply' : 'ChatGPT did not report token counts.';
     }
   }
   usage.textContent = summary;
   label.append(primary);
   if (summary) label.append(usage);
-  if (_s.contextBar && snapshot.used != null && snapshot.total > 0) {
-    const percentage = Math.round(snapshot.used / snapshot.total * 100);
+  if (_s.contextBar && ratio !== null) {
+    const percentage = Math.floor(ratio * 100);
     section.append(usageRing(percentage, `${percentage}%`, `Context: ${percentage}% used \u00B7 ${summary}`));
+  }
+  if (_s.contextWarning) {
+    const warning = document.createElement('p');
+    warning.className = 'cgpt-warning-status';
+    warning.textContent = ratio === null
+      ? 'Warning needs both input tokens and a context window.'
+      : ratio >= 0.9 ? 'Context warning: at least 90% used.' : 'Context warning on. Usage is below 90%.';
+    label.append(warning);
   }
   section.append(label);
   panel.append(section);

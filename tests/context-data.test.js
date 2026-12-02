@@ -144,3 +144,14 @@ it('withdraws metadata when a previously visible reply becomes hidden', () => {
   assert.equal(read({ p: '/message/metadata/is_visually_hidden_from_conversation', o: 'replace', v: true }).facts, null);
   assert.equal(read({ p: '/message/metadata/is_visually_hidden_from_conversation', o: 'remove' }).facts.model, 'model');
 });
+
+
+it('reports an explicit reply finish from history or a stream patch', () => {
+  const message = { id: 'r', ...assistant('known-model', null, { finish_details: { type: 'stop', stop_tokens: [1] } }) };
+  const history = conversation({ current_node: 'r', messages: [message], page_info: { has_previous_page: false } });
+  assert.equal(buildContextSnapshot({ conversation: history }).finish, 'Completed');
+  assert.equal(buildContextSnapshot({ conversation: { model: 'known-model' } }).finish, null);
+  const read = createTurnReader();
+  read({ conversation_id: 'chat-a', message: { id: 'r', ...assistant('known-model') } });
+  assert.equal(read({ p: '/message/metadata/finish_details', o: 'add', v: { type: 'stop' } }).facts.finish, 'Completed');
+});

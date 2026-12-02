@@ -35,11 +35,11 @@ To install it, extract the new ZIP into the same extension folder, choose **Relo
 | Feature | What you can do |
 | --- | --- |
 | **Response model** | See which model ChatGPT reports for the current reply. Activity finds room beside native controls as the toolbar changes. |
-| **Context usage and limits** | See reported input and output tokens, context window size, and available quotas and reset times. Enable **Context warning** to get an alert at 90% of the reported context window. |
+| **Context usage and limits** | Open **Chat Activity** in ChatGPT to see reported token counts and feature quotas. **Context warning** alerts at 90% when ChatGPT provides both input tokens and the context window size. |
 | **Inline rename** | Use the pencil beside a chat title, then press Enter or click away to save through ChatGPT’s rename control. |
 | **Sidebar shortcuts** | Keep available tools such as Images, Tasks, Library, Apps, and Explore in a compact icon strip. |
 | **Chat selection** | Hover a chat or focus its checkbox with the keyboard. Select chats from Pinned, Projects, and Recents to export, archive, or delete in bulk. Bulk Delete preserves uploaded and generated files. |
-| **Group by date** | Give chats collapsible date headings when ChatGPT supplies timestamps. |
+| **Group by date** | Give chats collapsible date headings when ChatGPT supplies timestamps. Enabled by default. |
 | **Long-chat rendering** | Let the browser defer layout and paint for older turns outside the viewport. ChatGPT can still keep the conversation in memory. |
 | **Save transcripts** | Opt in to keep local copies of opened chats for later export. |
 

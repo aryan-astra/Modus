@@ -4,14 +4,14 @@ import { availableUpdate, checkReleaseMessage, releaseStateKey } from './src/rel
 const groups = {
   activity: [
     ['modelBadge', 'Response model', 'See the model ChatGPT reports.'],
-    ['contextBar', 'Context usage', 'Show reported token counts.'],
-    ['contextWarning', 'Context warning', 'Alert at 90% of the reported context window.'],
+    ['contextBar', 'Context usage', 'See reported tokens in Chat Activity.'],
+    ['contextWarning', 'Context warning', 'Alert at 90% when usage and window are reported.'],
   ],
   workspace: [
     ['lagFix', 'Long-chat rendering', 'Defer rendering offscreen turns.'],
     ['compactSidebar', 'Sidebar shortcuts', 'Put sidebar tools in a compact strip.'],
     ['bulkActions', 'Chat selection', 'Select chats to export, archive, or delete.'],
-    ['dateGroups', 'Group by date', 'Add collapsible date groups.'],
+    ['dateGroups', 'Group by date', 'Add collapsible groups when ChatGPT reports dates.'],
     ['saveTranscripts', 'Save transcripts', 'Save opened chats locally for export.'],
   ],
 };

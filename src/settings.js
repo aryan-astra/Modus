@@ -5,7 +5,7 @@ export const DEFAULT_SETTINGS = {
   modelBadge: true,
   contextBar: true,
   contextWarning: false,
-  dateGroups: false,
+  dateGroups: true,
   saveTranscripts: false,
 };
 

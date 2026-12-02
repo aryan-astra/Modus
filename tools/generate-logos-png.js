@@ -21,33 +21,22 @@ function roundedRect(x, y, left, top, right, bottom, radius) {
   return dx * dx + dy * dy <= radius * radius;
 }
 
-function bracket(x, y, outline) {
-  return roundedRect(x, y, 11 - outline, 16 - outline, 25 + outline, 112 + outline, 4 + outline) ||
-    roundedRect(x, y, 11 - outline, 16 - outline, 46 + outline, 31 + outline, 4 + outline) ||
-    roundedRect(x, y, 11 - outline, 97 - outline, 46 + outline, 112 + outline, 4 + outline);
-}
+const transparent = [0, 0, 0, 0];
+const rim = [121, 125, 137, 255];
+const ink = [18, 19, 22, 255];
+const mark = [246, 246, 245, 255];
 
-const dots = [
-  [48, 47, 4.7], [64, 47, 5.3], [80, 47, 4.7],
-  [48, 64, 4.7], [64, 64, 7.6], [80, 64, 4.7],
-  [48, 81, 4.7], [64, 81, 5.3], [80, 81, 4.7],
-];
+function sample(x, y) {
+  if (!roundedRect(x, y, 7, 7, 121, 121, 17)) return transparent;
+  if (!roundedRect(x, y, 9, 9, 119, 119, 15)) return rim;
 
-function sample(x, y, size) {
-  const edge = Math.min(x, 128 - x);
-  if (bracket(edge, y, 0)) {
-    const blend = (y - 16) / 96;
-    return [Math.round(99 - 42 * blend), Math.round(155 - 44 * blend), Math.round(250 - 17 * blend), 255];
-  }
-  if (bracket(edge, y, 1.7)) return [32, 65, 156, 255];
-
-  for (const [cx, cy, radius] of dots) {
-    if (size <= 16 && (cx !== 64 || cy !== 64)) continue;
-    const distance = Math.hypot(x - cx, y - cy);
-    if (distance <= radius) return cx === 64 && cy === 64 ? [62, 121, 252, 255] : [91, 143, 241, 255];
-    if (distance <= radius + (size > 32 ? 2.4 : 0)) return [110, 170, 255, 65];
-  }
-  return [0, 0, 0, 0];
+  const markX = (x - 64) / 0.78 + 64;
+  const markY = (y - 64) / 0.78 + 64;
+  const edge = Math.min(markX, 128 - markX);
+  const bracket = markY >= 16 && markY < 112 && edge >= 15 &&
+    edge < (markY < 44 || markY >= 84 ? 55 : 41);
+  const center = markX >= 56 && markX < 72 && markY >= 46 && markY < 82;
+  return bracket || center ? mark : ink;
 }
 
 function createIcon(size) {
@@ -61,7 +50,7 @@ function createIcon(size) {
         for (let sx = 0; sx < steps; sx++) {
           const [r, g, b, alpha] = sample(
             (x + (sx + 0.5) / steps) * 128 / size,
-            (y + (sy + 0.5) / steps) * 128 / size, size
+            (y + (sy + 0.5) / steps) * 128 / size
           );
           sum[0] += r * alpha;
           sum[1] += g * alpha;

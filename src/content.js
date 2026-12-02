@@ -29,10 +29,6 @@ let _s = { ...DEFAULT_SETTINGS };
 // ---------------------------------------------------------------------------
 // HELPERS
 // ---------------------------------------------------------------------------
-function isDark() {
-  return document.documentElement.classList.contains('dark');
-}
-
 function _chatIdFromPath() {
   return conversationId(location.pathname);
 }
@@ -234,7 +230,7 @@ function _renderActionBar(nav = _getHistoryNav()) {
   if (!bar) {
     bar = document.createElement('section');
     bar.id = 'cgpt-action-bar';
-    bar.className = 'cgpt-surface';
+    bar.className = 'cgpt-surface cgpt-glass';
     bar.setAttribute('aria-label', 'Selected chats');
 
     const summary = document.createElement('div');
@@ -438,6 +434,7 @@ async function _applyNativeAction(link, id, action) {
 
 async function _bulkAction(action) {
   if (!_selectedIds.size || !_extCtxOk() || _bulkRunning) return;
+  const trigger = document.activeElement;
   _bulkRunning = true;
   const ids = [..._selectedIds];
   _renderActionBar();
@@ -473,46 +470,58 @@ async function _bulkAction(action) {
   } finally {
     _bulkRunning = false;
     _renderActionBar();
+    if (document.activeElement === document.body && trigger?.isConnected) trigger.focus({ preventScroll: true });
   }
 }
 
 // ---------------------------------------------------------------------------
 // MODAL
 // ---------------------------------------------------------------------------
+function _clickedDialogBackdrop(event) {
+  const dialog = event.currentTarget;
+  if (event.target !== dialog) return false;
+  const { left, top, right, bottom } = dialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+}
+
 function _modal({ title, message, buttons }) {
   return new Promise(resolve => {
-    const dark = isDark();
-    const overlay = document.createElement('div');
-    Object.assign(overlay.style, { position:'fixed', inset:'0', background:'rgba(0,0,0,.55)', zIndex:'1000000', display:'flex', alignItems:'center', justifyContent:'center', fontFamily:'inherit' });
-    overlay.className = 'cgpt-bulk-modal';
-    const box = document.createElement('div');
-    box.setAttribute('role', 'dialog');
-    box.setAttribute('aria-label', title);
-    box.setAttribute('aria-modal', 'true');
-    Object.assign(box.style, { background: dark ? '#2a2a2a' : '#fff', color: dark ? '#ececec' : '#111', borderRadius:'14px', padding:'24px 28px 20px', width:'min(380px,90vw)', boxShadow:'0 16px 48px rgba(0,0,0,.45)', display:'flex', flexDirection:'column', gap:'12px' });
-    const t = document.createElement('div'); t.textContent = title; Object.assign(t.style, { fontWeight:'700', fontSize:'16px' });
-    const m = document.createElement('div'); m.textContent = message; Object.assign(m.style, { fontSize:'14px', opacity:'.7', marginBottom:'4px' });
-    const row = document.createElement('div'); Object.assign(row.style, { display:'flex', gap:'8px', justifyContent:'flex-end' });
     const previousFocus = document.activeElement;
-    const close = value => {
-      overlay.remove();
-      document.removeEventListener('keydown', onKey);
-      previousFocus?.focus();
-      resolve(value);
-    };
-    const onKey = event => {
-      if (event.key === 'Escape') close(null);
-    };
-    buttons.forEach(({ label, value, danger }) => {
-      const b = document.createElement('button'); b.textContent = label;
-      Object.assign(b.style, { background: danger ? '#c0392b' : (dark ? '#3a3b45' : '#f0f0f0'), color: danger ? '#fff' : (dark ? '#ececec' : '#111'), border:'none', borderRadius:'8px', padding:'8px 18px', fontSize:'14px', fontWeight:'600', cursor:'pointer', fontFamily:'inherit' });
-      b.onclick = () => close(value);
-      row.appendChild(b);
+    const dialog = document.createElement('dialog');
+    dialog.className = 'cgpt-surface cgpt-glass cgpt-dialog cgpt-bulk-modal';
+    dialog.setAttribute('aria-labelledby', 'cgpt-bulk-title');
+    dialog.setAttribute('aria-describedby', 'cgpt-bulk-description');
+
+    const heading = document.createElement('h2');
+    heading.id = 'cgpt-bulk-title';
+    heading.textContent = title;
+    const description = document.createElement('p');
+    description.id = 'cgpt-bulk-description';
+    description.textContent = message;
+    const actions = document.createElement('footer');
+
+    let result = null;
+    for (const { label, value, danger } of buttons) {
+      const button = selectionButton(label, null, () => {
+        result = value;
+        dialog.close();
+      }, danger ? 'cgpt-confirm-danger' : '');
+      actions.append(button);
+    }
+    actions.firstElementChild.autofocus = true;
+    dialog.append(heading, description, actions);
+    dialog.addEventListener('click', event => {
+      if (_clickedDialogBackdrop(event)) dialog.close();
     });
-    overlay.addEventListener('click', e => { if (e.target === overlay) close(null); });
-    document.addEventListener('keydown', onKey);
-    box.append(t, m, row); overlay.appendChild(box); (document.fullscreenElement || document.body).appendChild(overlay);
-    setTimeout(() => row.firstElementChild?.focus(), 10);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      previousFocus?.focus({ preventScroll: true });
+      resolve(result);
+    }, { once: true });
+
+    closeInspectorDetails();
+    (document.fullscreenElement || document.body).append(dialog);
+    dialog.showModal();
   });
 }
 
@@ -775,7 +784,7 @@ function _showExportModal(ids) {
   const previousFocus = focus?.closest('#cgpt-ctx-popover') ? document.getElementById('cgpt-activity-button') : focus;
   const dialog = document.createElement('dialog');
   dialog.id = 'cgpt-export-sheet';
-  dialog.className = 'cgpt-surface';
+  dialog.className = 'cgpt-surface cgpt-glass cgpt-dialog';
   dialog.setAttribute('aria-labelledby', 'cgpt-export-title');
   dialog.innerHTML = `
     <form>
@@ -822,7 +831,9 @@ function _showExportModal(ids) {
     list.append(label);
   }
   close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', event => { if (event.target === dialog && !submit.disabled) dialog.close(); });
+  dialog.addEventListener('click', event => {
+    if (!submit.disabled && _clickedDialogBackdrop(event)) dialog.close();
+  });
   dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
   dialog.addEventListener('close', () => {
     dialog.remove();
@@ -855,7 +866,7 @@ function _showExportModal(ids) {
       submitLabel.textContent = buttonTitle;
     }
   });
-  document.body.append(dialog);
+  (document.fullscreenElement || document.body).append(dialog);
   closeInspectorDetails();
   dialog.showModal();
   form.querySelector('input:checked')?.focus();

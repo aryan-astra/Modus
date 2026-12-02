@@ -54,11 +54,26 @@ function isAssistantReply(message) {
   return isAssistantMessage(message) && message.metadata?.is_visually_hidden_from_conversation !== true;
 }
 
+const finishLabels = {
+  stop: 'Completed',
+  length: 'Length limit',
+  max_tokens: 'Token limit',
+  content_filter: 'Content filter',
+  tool_calls: 'Tool calls',
+};
+
+function observedFinish(details) {
+  const type = details?.type;
+  return typeof type === 'string' && Object.hasOwn(finishLabels, type) ? finishLabels[type] : null;
+}
+
 function responseFacts(message) {
   const metadata = message?.metadata;
   const usage = metadata?.usage ?? message?.usage;
+  const finish = observedFinish(metadata?.finish_details);
   return {
     model: firstText(metadata, ['resolved_model_slug', 'model_slug']) || firstText(message, ['model_slug']),
+    ...(finish && { finish }),
     used: firstCount(usage, ['prompt_tokens', 'input_tokens', 'context_tokens']),
     output: firstCount(usage, ['completion_tokens', 'output_tokens']),
     total: contextWindow(metadata) ?? contextWindow(usage),
@@ -268,6 +283,8 @@ export function createTurnReader() {
         }
         if (update && ['resolved_model_slug', 'model_slug'].includes(key)) mergeFacts({ model: textField(value.v) });
         if (update && key === 'usage') mergeFacts(responseFacts({ usage: value.v }));
+        if (update && key === 'finish_details') mergeFacts({ finish: observedFinish(value.v) });
+        if (update && key === 'finish_details/type') mergeFacts({ finish: observedFinish({ type: value.v }) });
         if (update && /^usage\/(?:prompt|input|context)_tokens$/.test(key)) mergeFacts({ used: countField(value.v) });
         if (update && /^usage\/(?:completion|output)_tokens$/.test(key)) mergeFacts({ output: countField(value.v) });
         if (update && contextKeys.includes(key)) mergeFacts({ total: countField(value.v) || null });
@@ -311,6 +328,7 @@ export function buildContextSnapshot({ conversation, models, init, account, imag
   const label = slug => models?.entries?.find(item => item.slug === slug)?.title || slug;
   return {
     model: label(model),
+    finish: conversation?.finish ?? null,
     requested: label(requested),
     defaultModel: label(models?.defaultModel ?? null),
     used: conversation?.used ?? null,

@@ -90,7 +90,7 @@ function observedConversation(id) {
   const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
   const detail = sameReply || newerDetail ? history.data : null;
   const data = { requested: reply?.requested ?? detail?.requested };
-  for (const field of ['model', 'used', 'output', 'total', 'files']) {
+  for (const field of ['model', 'used', 'output', 'total', 'files', 'finish']) {
     data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {
@@ -497,6 +497,7 @@ function renderInspectorDetails(panel, snapshot) {
     ['Plan', snapshot.plan],
     ['Account default', snapshot.defaultModel],
     ['Conversation default', snapshot.requested],
+    ['Reply status', snapshot.finish],
     ['Attachments', tokens(snapshot.files)],
     ['Max attachment size', snapshot.fileSizeMb == null ? null : `${snapshot.fileSizeMb} MB`],
     ['Memory', snapshot.memory?.enabled == null ? null : snapshot.memory.enabled ? 'On' : 'Off'],

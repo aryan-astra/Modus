@@ -374,6 +374,7 @@ function summarizeConversation(data, messages, complete) {
     requested: firstText(data, ['default_model_slug', 'model_slug']),
     total: reply?.total ?? contextWindow(data),
     files: complete && reportsAttachments ? count : null,
+    activityTime: messageTime(data.update_time) ?? messageTime(data.create_time),
   };
 }
 
@@ -472,8 +473,8 @@ function projectResponse(endpoint, data) {
       if (!Array.isArray(items)) return null;
       return items.slice(0, 500).flatMap(item => {
         const id = chatIdentifier(item?.id);
-        const time = item?.update_time ?? item?.create_time;
-        return id && (typeof time === 'string' || Number.isFinite(time)) ? [{ id, time }] : [];
+        const time = messageTime(item?.update_time) ?? messageTime(item?.create_time);
+        return id && time !== null ? [{ id, time }] : [];
       });
     }
     default: return null;
@@ -972,6 +973,7 @@ const observationKinds = new Set(['conversation', 'turn', 'account', 'models', '
 let inspectorFrame = 0;
 let dismissedWarning;
 let temporaryExitAt = 0;
+let traffic = 0;
 
 function forgetTemporaryActivity() {
   temporaryExitAt = Date.now();
@@ -982,7 +984,15 @@ function forgetTemporaryActivity() {
 function activityChatKey() {
   return observedChatKey(location.pathname, location.search);
 }
-let traffic = 0;
+
+function rememberConversationDate(id, time, request) {
+  if (typeof id !== 'string' || !/^[\w:-]{1,128}$/.test(id) || !Number.isFinite(new Date(time ?? '').getTime())) return false;
+  const previous = conversationDates.get(id);
+  if (previous && request < previous.request) return false;
+  if (!previous && conversationDates.size >= 1000) conversationDates.delete(conversationDates.keys().next().value);
+  conversationDates.set(id, { time, request });
+  return time !== previous?.time;
+}
 
 function scheduleInspector() {
   if (!_uiReady || inspectorFrame) return;
@@ -1009,12 +1019,11 @@ function ingestObservation(event) {
 
   if (item.kind === 'conversations') {
     if (!Array.isArray(item.data)) return;
-    for (const { id, time } of item.data) {
-      if (!conversationDates.has(id) && conversationDates.size >= 1000) conversationDates.delete(conversationDates.keys().next().value);
-      const previous = conversationDates.get(id);
-      if (!previous || item.request >= previous.request) conversationDates.set(id, { time, request: item.request });
+    let changed = false;
+    for (const entry of item.data) {
+      if (rememberConversationDate(entry?.id, entry?.time, item.request)) changed = true;
     }
-    if (_uiReady && _s.dateGroups) _scheduleDateGroups();
+    if (changed && _uiReady && _s.dateGroups) _scheduleDateGroups();
     return;
   }
 
@@ -1027,6 +1036,10 @@ function ingestObservation(event) {
     rememberObservation('turn', temporaryChatKey, item);
   } else {
     rememberObservation(item.kind, ['turn', 'conversation'].includes(item.kind) ? item.id : null, item);
+  }
+  // The sidebar list takes priority over timestamps from a saved conversation.
+  if (item.kind === 'conversation' && rememberConversationDate(item.id, item.data?.activityTime, 0) && _uiReady && _s.dateGroups) {
+    _scheduleDateGroups();
   }
   if (item.kind === 'turn' && item.data?.limits) rememberObservation('streamLimits', null, { ...item, data: item.data.limits });
   if (item.kind === 'turn' && item.id && /^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId) && item.originId !== item.id) {

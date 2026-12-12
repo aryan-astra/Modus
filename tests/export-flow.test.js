@@ -1,0 +1,147 @@
+import { it } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { exportFromTab } from '../src/export-tabs.js';
+
+const content = await readFile(new URL('../content.js', import.meta.url), 'utf8');
+const origin = 'https://chatgpt.com';
+const event = () => {
+  const listeners = new Set();
+  return {
+    addListener: fn => listeners.add(fn),
+    removeListener: fn => listeners.delete(fn),
+    fire: (...args) => { for (const fn of listeners) fn(...args); },
+  };
+};
+
+async function until(find) {
+  for (let i = 0; i < 300; i++) {
+    const found = find();
+    if (found) return found;
+    await delay(20);
+  }
+  assert.fail('Export did not reach the expected state');
+}
+
+async function exportPage(t, { unavailable = false } = {}) {
+  const created = [], closed = [], downloaded = [], writes = [], logReads = [];
+  const pages = new Map();
+  const saved = { chatId: 'other', capturedAt: Date.now(), messages: [{ role: 'user', text: 'OLD' }] };
+  function page(path, markup) {
+    const { window } = new JSDOM(markup, { runScripts: 'outside-only', pretendToBeVisual: true, url: origin + path });
+    t.after(() => window.close());
+    window.Element.prototype.getClientRects = () => [{}];
+    window.matchMedia = () => ({ addEventListener() {} });
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+      this.dispatchEvent(new window.Event('close'));
+    };
+    window.chrome = { runtime: { id: 'modus', onMessage: event() }, storage: {
+      local: {
+        get: async key => {
+          if (typeof key === 'string') { logReads.push(key); return { [key]: saved }; }
+          return { saveTranscripts: false, compactSidebar: false, dateGroups: false };
+        },
+        set: async data => writes.push(data),
+      },
+      sync: { get: async () => ({}) },
+      onChanged: event(),
+    } };
+    window.eval(content);
+    return window;
+  }
+  const window = page('/c/current', `<nav aria-label="Chat history">
+    <div><a href="/c/current">Current</a></div><div><a href="/g/g-one/c/other">Other</a></div>
+    <div><a href="/c/third">Third</a></div></nav>
+    <main><div data-message-role="user">Original page</div></main>`);
+  globalThis.chrome = { runtime: { id: 'modus' }, tabs: {
+    onActivated: event(),
+    create: async options => {
+      assert.equal(options.active, false);
+      assert.equal(pages.size, 0, 'only one background tab at a time');
+      created.push(options.url);
+      const id = created.length + 10;
+      const helper = page(new URL(options.url).pathname, '<title>Loaded</title><main></main>');
+      pages.set(id, helper);
+      return { id };
+    },
+    remove: async id => { closed.push(id); pages.get(id)?.close(); pages.delete(id); },
+    sendMessage: async (id, message) => {
+      if (unavailable) return null;
+      const helper = pages.get(id);
+      const result = new Promise(resolve => helper.chrome.runtime.onMessage.fire(message, { id: 'modus' }, resolve));
+      await delay(50);
+      if (pages.has(id)) helper.document.querySelector('main').innerHTML =
+        `<div data-message-role="user">Fresh ${message.id}</div><div data-message-role="assistant">Answer</div>`;
+      return result;
+    },
+  } };
+  t.after(() => { delete globalThis.chrome; });
+  window.chrome.runtime.connect = ({name}) => {
+    const reader = { onMessage: event(), onDisconnect: event() };
+    const worker = { name, onMessage: event(), onDisconnect: event(),
+      sender: { id: 'modus', frameId: 0, tab: { windowId: 2 }, url: window.location.href },
+      postMessage: value => reader.onMessage.fire(value) };
+    reader.postMessage = value => worker.onMessage.fire(value);
+    reader.disconnect = () => worker.onDisconnect.fire();
+    exportFromTab(worker);
+    return reader;
+  };
+  window.Blob = Blob;
+  window.URL.createObjectURL = blob => { downloaded.push(blob); return 'blob:local'; };
+  window.HTMLAnchorElement.prototype.click = () => {};
+  const doc = window.document;
+  await until(() => doc.querySelectorAll('.cgpt-cb').length === 3);
+  const select = (...ids) => {
+    for (const id of ids) doc.querySelector(`.cgpt-cb[data-chat-id="${id}"]`).click();
+    doc.querySelector('#cgpt-exp-btn').click();
+    const sheet = doc.getElementById('cgpt-export-sheet');
+    sheet.querySelector('[value=json]').click();
+    sheet.querySelector('[type=submit]').click();
+    return sheet;
+  };
+  return { select, window, created, closed, downloaded, writes, logReads };
+}
+
+it('exports two unopened chats plus the current chat in selection order without saving or navigating', async t => {
+  const { select, window, created, closed, downloaded, writes, logReads } = await exportPage(t);
+  const sheet = select('other', 'current', 'third');
+  assert.equal(sheet.querySelector('[value=ctx]'), null);
+  assert.equal(sheet.querySelector('[type=submit]').disabled, true);
+  await until(() => downloaded.length);
+  const { conversations } = JSON.parse(await downloaded[0].text());
+  assert.deepEqual(conversations.map(c => c.messages[0].text), ['Fresh other', 'Original page', 'Fresh third']);
+  assert.deepEqual(created, [origin + '/g/g-one/c/other', origin + '/c/third']);
+  assert.deepEqual(closed, [11, 12]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(logReads, []);
+  assert.equal(window.location.pathname, '/c/current');
+  assert.equal(sheet.isConnected, false);
+});
+
+it('cancels the helper and never downloads partial results', async t => {
+  const { select, created, downloaded, closed } = await exportPage(t);
+  const sheet = select('other', 'third');
+  await until(() => created.length);
+  sheet.querySelector('.cgpt-export-close').click();
+  await until(() => closed.length);
+  assert.equal(created.length, 1);
+  assert.equal(downloaded.length, 0);
+});
+
+it('requires explicit confirmation before using a saved copy after a failed live read', async t => {
+  const { select, downloaded } = await exportPage(t, { unavailable: true });
+  const sheet = select('other');
+  await until(() => sheet.querySelector('.cgpt-export-error'));
+  assert.equal(downloaded.length, 0);
+  assert.equal(sheet.querySelector('.cgpt-use-saved').hidden, false);
+  sheet.querySelector('.cgpt-use-saved input').click();
+  sheet.querySelector('[type=submit]').click();
+  await until(() => downloaded.length);
+  const [chat] = JSON.parse(await downloaded[0].text()).conversations;
+  assert.equal(chat.source, 'Saved transcript');
+  assert.equal(chat.messages[0].text, 'OLD');
+});

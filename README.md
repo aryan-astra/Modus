@@ -47,7 +47,7 @@ Activity updates from ChatGPT’s JSON responses and streaming reply events. Ava
 
 ## Export your chats
 
-Open **Activity → Export chat** to export the current chat. To export several chats, enable **Save transcripts**, open the chats you want to keep, then select their checkboxes and choose **Export**.
+Open **Activity → Export chat** to export the current chat. To export one or more chats from the sidebar, select their checkboxes and choose **Export**. Modus loads unopened chats one at a time in temporary background tabs and closes those tabs when finished. Your current chat stays open. **Save transcripts** can stay off.
 
 | Format | Best for |
 | --- | --- |
@@ -57,11 +57,11 @@ Open **Activity → Export chat** to export the current chat. To export several 
 | **PDF** via print | A print-ready copy you can save as a PDF |
 | **Context package** `.txt` | Carrying one conversation into another AI tool |
 
-Exports include messages available in the current page or a saved local transcript. The context package is available for one chat at a time.
+Exports include the messages ChatGPT loads in each page. Long conversations may have older messages outside the loaded page. If a chat cannot load, Modus offers a saved transcript when one is available and asks before using it. The context package is available for one chat at a time.
 
 ## Privacy
 
-Modus reads metadata from responses already loaded by ChatGPT and processes it in your browser. Settings are stored locally, and saving transcripts is optional and off by default. Rename, archive, and delete use ChatGPT’s own controls.
+Modus reads metadata from responses already loaded by ChatGPT and processes it in your browser. Settings are stored locally, and saving transcripts is optional and off by default. A sidebar export opens the selected ChatGPT pages through your existing sign-in. Modus passes the text between extension components locally. Rename, archive, and delete use ChatGPT’s own controls.
 
 The update checker reads the public release listing on GitHub without sending chat data or signing in. Modus has no backend or analytics.
 

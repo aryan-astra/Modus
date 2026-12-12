@@ -381,6 +381,8 @@ a.cgpt-bulk-item:has(> .cgpt-select-control):is(:hover,:focus-within,:has(input.
 .cgpt-format-mark { visibility: hidden; display: flex; width: 18px; }
 .cgpt-format-option:has(input:checked) .cgpt-format-mark { visibility: visible; }
 .cgpt-export-footer { display: grid; gap: var(--cgpt-space-2); margin-top: var(--cgpt-space-4); }
+.cgpt-use-saved { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+.cgpt-use-saved input { accent-color: var(--cgpt-ink); }
 .cgpt-export-footer button { min-height: 39px; }
 .cgpt-export-status { color: var(--cgpt-muted); margin: 0; }
 .cgpt-export-status.cgpt-export-error { color: var(--cgpt-danger); }

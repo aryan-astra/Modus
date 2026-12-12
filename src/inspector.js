@@ -125,7 +125,7 @@ function observedConversation(id) {
   };
 }
 
-function getInspectorSnapshot() {
+export function getInspectorSnapshot() {
   const chat = observedConversation(activityChatKey());
   const result = { conversation: chat.data };
   for (const kind of ['models', 'account', 'init', 'images', 'memory', 'instructions']) result[kind] = observations.get(`${kind}:`)?.data;

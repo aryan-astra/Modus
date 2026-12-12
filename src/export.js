@@ -1,12 +1,11 @@
 import { conversationId } from './context-data.js';
 
-export function extractFromDOM(doc = document) {
+export function extractFromDOM(doc = document, model = null) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
 
   const titleEl = doc.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
   const title = titleEl?.textContent.trim() || doc.title.trim() || 'Untitled';
-  const model = doc.getElementById('cgpt-activity-button')?.dataset.responseModel || null;
 
   const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]') || doc;
   const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';

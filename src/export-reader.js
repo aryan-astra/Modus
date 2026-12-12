@@ -1,5 +1,12 @@
 import { conversationId } from './context-data.js';
 import { extractFromDOM } from './export.js';
+import { getInspectorSnapshot } from './inspector.js';
+
+// Inactive tabs may never paint a badge. Use the same chat-scoped facts
+// as Activity even when the user has hidden all Activity controls.
+export function readTranscript() {
+  return extractFromDOM(document, getInspectorSnapshot().model);
+}
 
 // The worker creates one inactive tab per requested chat. Only extension
 // messaging carries the result. Never send transcript text through postMessage.
@@ -32,7 +39,7 @@ function readExportPage(id) {
     function inspect() {
       if (conversationId(location.pathname) !== id) return finish(null);
       if (document.readyState === 'loading' || document.querySelector('[data-testid="stop-button"]')) return schedule();
-      const chat = extractFromDOM();
+      const chat = readTranscript();
       if (!chat?.messages.length) return schedule();
       finish(chat);
     }

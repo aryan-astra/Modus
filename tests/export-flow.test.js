@@ -43,7 +43,7 @@ async function exportPage(t, { unavailable = false } = {}) {
       local: {
         get: async key => {
           if (typeof key === 'string') { logReads.push(key); return { [key]: saved }; }
-          return { saveTranscripts: false, compactSidebar: false, dateGroups: false };
+          return { modelBadge: false, contextBar: false, contextWarning: false, saveTranscripts: false, compactSidebar: false, dateGroups: false };
         },
         set: async data => writes.push(data),
       },
@@ -65,6 +65,8 @@ async function exportPage(t, { unavailable = false } = {}) {
       created.push(options.url);
       const id = created.length + 10;
       const helper = page(new URL(options.url).pathname, '<title>Loaded</title><main></main>');
+      // Inactive tabs can receive history before a single paint.
+      helper.requestAnimationFrame = () => 1;
       pages.set(id, helper);
       return { id };
     },
@@ -72,6 +74,12 @@ async function exportPage(t, { unavailable = false } = {}) {
     sendMessage: async (id, message) => {
       if (unavailable) return null;
       const helper = pages.get(id);
+      const report = (kind, data) => helper.dispatchEvent(new helper.MessageEvent('message', {
+        source: helper, origin, data: { source: 'cgpt-modus-net', kind, phase: 'data', id: message.id,
+          at: Date.now(), request: 1, revision: 1, data },
+      }));
+      report('models', { defaultModel: 'account-default', entries: [{ slug: 'actual', title: 'Reported' }] });
+      if (message.id === 'other') report('conversation', { model: 'actual', replyId: 'answer' });
       const result = new Promise(resolve => helper.chrome.runtime.onMessage.fire(message, { id: 'modus' }, resolve));
       await delay(50);
       if (pages.has(id)) helper.document.querySelector('main').innerHTML =
@@ -114,6 +122,7 @@ it('exports two unopened chats plus the current chat in selection order without 
   await until(() => downloaded.length);
   const { conversations } = JSON.parse(await downloaded[0].text());
   assert.deepEqual(conversations.map(c => c.messages[0].text), ['Fresh other', 'Original page', 'Fresh third']);
+  assert.deepEqual(conversations.map(c => c.model), ['Reported', null, null]);
   assert.deepEqual(created, [origin + '/g/g-one/c/other', origin + '/c/third']);
   assert.deepEqual(closed, [11, 12]);
   assert.deepEqual(writes, []);

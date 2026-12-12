@@ -14,10 +14,9 @@ import { modusIcon } from './ui-icons.js';
 import { conversationId, observedChatKey, temporaryChatKey } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates, forgetTemporaryActivity } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings, settingValue } from './settings.js';
-import { loadExportChat } from './export-reader.js';
+import { loadExportChat, readTranscript } from './export-reader.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
-  extractFromDOM,
   toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
   downloadBlob, printHtml,
 } from './export.js';
@@ -920,7 +919,7 @@ async function _runExport(format, selected, progress, printWindow, signal, backu
   const convos = [];
   const allowSaved = backup.querySelector('input').checked;
   const current = _chatIdFromPath();
-  const openChat = selected.some(chat => chat.id === current) ? extractFromDOM() : null;
+  const openChat = selected.some(chat => chat.id === current) ? readTranscript() : null;
   for (const [index, { id, path }] of selected.entries()) {
     signal.throwIfAborted();
     const step = `chat ${index + 1} of ${selected.length}`;

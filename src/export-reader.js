@@ -80,6 +80,7 @@ export function loadExportChat(id, path, signal) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
+      else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));
     });

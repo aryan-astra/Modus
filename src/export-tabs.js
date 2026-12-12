@@ -18,6 +18,11 @@ export function exportFromTab(port) {
     tabId = undefined; // The user took over this tab. Never close it.
     finish({ error: 'activated' });
   };
+  function removed(id) {
+    if (id !== tabId) return;
+    tabId = undefined;
+    finish({ error: 'closed' });
+  }
   function closeTab() {
     if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
     tabId = undefined;
@@ -27,6 +32,7 @@ export function exportFromTab(port) {
     done = true;
     clearTimeout(timer);
     chrome.tabs.onActivated.removeListener(activated);
+    chrome.tabs.onRemoved.removeListener(removed);
     closeTab();
     if (result) {
       try { port.postMessage(result); } catch { port.disconnect(); }
@@ -40,11 +46,12 @@ export function exportFromTab(port) {
       const url = selectedChat(port.sender, message);
       if (!url) return finish({ error: 'unavailable' });
       chrome.tabs.onActivated.addListener(activated);
+      chrome.tabs.onRemoved.addListener(removed);
       timer = setTimeout(() => finish({ error: 'timeout' }), 25000);
       const tab = await chrome.tabs.create({ active: false, windowId: port.sender.tab.windowId, url });
       tabId = tab.id;
-      if (done) return closeTab();
       if (tab.active) return activated({ tabId });
+      if (done) return closeTab();
 
       // The content script starts on document_start. The first send may
       // arrive before the new tab has committed its ChatGPT document.

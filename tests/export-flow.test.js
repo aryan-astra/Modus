@@ -58,7 +58,7 @@ async function exportPage(t, { unavailable = false } = {}) {
     <div><a href="/c/third">Third</a></div></nav>
     <main><div data-message-role="user">Original page</div></main>`);
   globalThis.chrome = { runtime: { id: 'modus' }, tabs: {
-    onActivated: event(),
+    onActivated: event(), onRemoved: event(),
     create: async options => {
       assert.equal(options.active, false);
       assert.equal(pages.size, 0, 'only one background tab at a time');

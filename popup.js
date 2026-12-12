@@ -128,10 +128,14 @@ function showReleaseUpdate(update) {
     announcement.textContent = '';
     return;
   }
-  const label = 'Modus v' + update.version + ' is ready to download';
+  // Start the one-shot animation only when the notice first appears.
+  const art = document.getElementById('release-art');
+  if (art) art.replaceWith(art.content);
+  const version = 'Modus v' + update.version;
   link.href = update.url;
+  document.getElementById('release-version').textContent = version;
   notice.hidden = false;
-  document.getElementById('release-version').textContent = label;
+  const label = version + ' is ready to download';
   if (announcement.textContent !== label) announcement.textContent = label;
 }
 

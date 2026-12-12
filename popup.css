@@ -15,9 +15,10 @@
   --off: #777;
   --knob: #fff;
   --motion: 140ms ease;
-  --release-bg: #edf3ff;
-  --release-icon-bg: #dce7ff;
-  --release-ink: #234caa;
+  --release-bg: #f0f5ff;
+  --release-edge: #d8e3f5;
+  --release-button: #dbe8ff;
+  --release-ink: #204e9d;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -32,9 +33,10 @@
     --on: #ebebeb;
     --off: #727272;
     --knob: #222;
-    --release-bg: #222d45;
-    --release-icon-bg: #2e4065;
-    --release-ink: #c4d5ff;
+    --release-bg: #22252d;
+    --release-edge: #373e4d;
+    --release-button: #313b50;
+    --release-ink: #c6dcff;
   }
 }
 * { box-sizing: border-box; }
@@ -58,40 +60,37 @@ body {
 #ext-version { margin-inline-start: auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .release-notice {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   margin: 2px 0 12px;
-  padding: 8px;
-  border: 1px solid var(--rule);
-  border-radius: 10px;
+  padding: 9px 11px 9px 9px;
+  border: 1px solid var(--release-edge);
+  border-radius: 16px;
   background: var(--release-bg);
   animation: release-arrive 220ms cubic-bezier(.2,.75,.3,1) both;
 }
-.release-icon {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  color: var(--release-ink);
-  background: var(--release-icon-bg);
-}
-.release-copy strong { display: block; font-size: 12px; font-weight: 680; }
-.release-copy p { margin: 1px 0 0; color: var(--muted); font-size: 11px; }
+.release-icon img { display: block; }
+.release-copy strong { display: block; font-size: 13px; font-weight: 650; }
+.release-copy p { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 #release-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 7px 8px;
-  border-radius: 6px;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  min-width: 98px;
+  padding-inline: 10px;
+  border-radius: 20px;
+  background: var(--release-button);
   color: var(--release-ink);
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
-#release-link:hover { background: var(--release-icon-bg); }
-#release-link:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+#release-link:hover { box-shadow: inset 0 0 0 1px currentColor; }
+#release-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; white-space: nowrap; }
 @keyframes release-arrive {
   from { opacity: 0; transform: translateY(-5px); }

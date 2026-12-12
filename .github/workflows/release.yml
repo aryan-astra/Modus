@@ -98,6 +98,8 @@ jobs:
             popup.js \
             styles.css \
             LICENSE \
+            assets/ink-bloom.png \
+            assets/ink-bloom.webp \
             assets/modus-{16,32,48,128,512}x*.png
           echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
 

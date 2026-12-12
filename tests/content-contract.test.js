@@ -255,6 +255,46 @@ it('adds selection to Pinned, Projects and Recents alongside a separate history 
 });
 
 
+it('keeps sidebar shortcuts when a separate navigation rail finishes loading', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  document.body.innerHTML = `<nav id="rail"></nav>
+    <aside data-desktop-sidebar>
+      <nav><a href="/">New chat</a><a href="/search">Search</a></nav>
+      <nav id="tools"><a href="/images">Images</a><a href="/library">Library</a><a href="/plugins">Plugins</a></nav>
+      <nav><a href="/c/test-chat">Saved</a></nav>
+    </aside><main></main>`;
+  window.eval(content);
+  const grid = await waitFor(() => document.querySelector('#tools #cgpt-icon-grid'));
+  document.getElementById('rail').innerHTML = '<a href="/">New chat</a><a href="/search">Search</a>';
+  await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+  assert.equal(document.getElementById('cgpt-icon-grid'), grid);
+  assert.deepEqual([...grid.querySelectorAll('button')].map(button => button.title), ['Images', 'Library', 'Plugins']);
+  assert.equal(document.querySelectorAll('#tools [data-cgpt-grid-hidden]').length, 3);
+});
+
+it('uses visible Free sidebar tools without relying on New chat attributes', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  document.body.innerHTML = `<aside>
+    <nav aria-label="Show sidebar" aria-hidden="true"><button>Library</button></nav>
+    <nav role="navigation" aria-label="Chat history">
+      <a data-sidebar-destination data-sidebar-cycle-item href="/images">Images</a>
+      <button>Library</button><a href="/plugins">Plugins</a>
+      <a href="/c/test-chat">Chat</a>
+    </nav>
+  </aside><div data-sidebar="details"><button>Settings</button></div><main></main>`;
+  window.eval(content);
+  const grid = await waitFor(() => document.querySelector('#cgpt-icon-grid'));
+  const history = document.querySelector('[aria-label="Chat history"]');
+  assert.equal(grid.parentElement, history);
+  assert.deepEqual([...grid.querySelectorAll('button')].map(button => button.title), ['Images', 'Library', 'Plugins']);
+  assert.equal(history.querySelectorAll('[data-cgpt-grid-hidden]').length, 3);
+  assert.equal(document.querySelector('[aria-label="Show sidebar"] [data-cgpt-grid-hidden]'), null);
+});
+
 it('keeps the account-specific Explore menu reachable from the top shortcuts', async t => {
   const { dom, window, listeners } = fakePage('/c/test-chat');
   t.after(() => dom.window.close());
@@ -332,6 +372,25 @@ it('saves the inline title through the native rename dialog on Enter and blur', 
   assert.equal(saves, 2);
 });
 
+it('keeps an active fallback rename field and its draft across layout changes', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  document.body.insertAdjacentHTML('afterbegin', '<header><h1>Example</h1><button aria-label="Chat actions">More</button></header>');
+  window.eval(content);
+  const pencil = await waitFor(() => document.querySelector('.cgpt-title-rename'));
+  pencil.click();
+  const draft = document.querySelector('.cgpt-title-input');
+  draft.value = 'Unsaved changes';
+  window.dispatchEvent(new window.Event('resize'));
+  await new Promise(resolve => window.requestAnimationFrame(resolve));
+  assert.equal(document.querySelector('.cgpt-title-input'), draft);
+  assert.equal(document.activeElement, draft);
+  assert.equal(draft.value, 'Unsaved changes');
+  draft.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.equal(document.activeElement, pencil);
+});
+
 it('puts date headings outside native chat rows and collapses the row and its actions', async t => {
   const { dom, window, listeners } = fakePage('/c/test-chat');
   t.after(() => dom.window.close());
@@ -354,6 +413,52 @@ it('puts date headings outside native chat rows and collapses the row and its ac
   assert.equal(row.classList.contains('cgpt-dg-hidden'), false);
 });
 
+it('groups each sidebar section independently and never hides a shared project container', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const nav = document.querySelector('nav');
+  nav.innerHTML = `<section><div><a href="/c/pin">Pinned</a></div></section>
+    <ul><li id="project"><h3>Project</h3>
+      <div><a href="/c/project">Project chat</a></div>
+      <div><a href="/c/undated">Unknown date</a></div>
+    </li></ul>`;
+  window.eval(content);
+  await waitFor(() => document.querySelector('.cgpt-cb'));
+  window.postMessage({ source: 'cgpt-modus-net', kind: 'conversations', phase: 'data', request: 1,
+    revision: 1, at: Date.now(), data: ['pin', 'project'].map(id => ({ id, time: Date.now() })) }, window.location.origin);
+  await waitFor(() => nav.querySelector('[data-cgpt-dg-hdr]'));
+  const headings = nav.querySelectorAll('[data-cgpt-dg-hdr="Today"] button');
+  assert.equal(headings.length, 2);
+  headings[1].click();
+  assert.ok(nav.querySelector('a[href="/c/project"]').closest('.cgpt-dg-hidden'));
+  assert.equal(nav.querySelector('a[href="/c/pin"]').closest('.cgpt-dg-hidden'), null);
+  assert.equal(nav.querySelector('a[href="/c/undated"]').closest('.cgpt-dg-hidden'), null);
+  assert.equal(headings[0].getAttribute('aria-expanded'), 'true');
+  headings[1].click();
+  assert.equal(nav.querySelector('.cgpt-dg-hidden'), null);
+});
+
+it('skips collapsed chats during Shift selection and resets an anchor recycled for a different chat', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const nav = document.querySelector('nav');
+  nav.innerHTML = ['one', 'two', 'three'].map(id => `<div><a href="/c/${id}">${id}</a></div>`).join('');
+  window.eval(content);
+  await waitFor(() => nav.querySelector('.cgpt-cb'));
+  const [first, middle, last] = nav.querySelectorAll('.cgpt-cb');
+  first.click();
+  middle.getClientRects = () => [];
+  last.dispatchEvent(new window.MouseEvent('click', { bubbles: true, shiftKey: true }));
+  assert.deepEqual([first.checked, middle.checked, last.checked], [true, false, true]);
+  middle.getClientRects = () => [{}];
+  nav.querySelector('a[href="/c/three"]').href = '/c/four';
+  await waitFor(() => last.dataset.chatId === 'four');
+  middle.dispatchEvent(new window.MouseEvent('click', { bubbles: true, shiftKey: true }));
+  assert.deepEqual([first.checked, middle.checked, last.checked], [true, true, false]);
+});
+
 it('applies rendering containment only to older turns in non-virtualized chats', async t => {
   const { dom, window, listeners } = fakePage('/c/test-chat');
   t.after(() => dom.window.close());
@@ -369,6 +474,34 @@ it('applies rendering containment only to older turns in non-virtualized chats',
   transcript.firstElementChild.dataset.virtualizedTurn = '';
   listeners[0]({ lagFix: { newValue: true } }, 'local');
   assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 0);
+  delete transcript.firstElementChild.dataset.virtualizedTurn;
+  await waitFor(() => transcript.querySelectorAll('[data-cgpt-lite-turn]').length === 18);
+  transcript.dataset.virtualizedTurn = '';
+  await waitFor(() => !transcript.querySelector('[data-cgpt-lite-turn]'));
+  delete transcript.dataset.virtualizedTurn;
+  await waitFor(() => transcript.querySelectorAll('[data-cgpt-lite-turn]').length === 18);
+});
+
+it('aborts an archive if the native trigger is reassigned while its menu opens', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const row = document.querySelector('a[href="/c/test-chat"]').parentElement;
+  row.insertAdjacentHTML('beforeend', '<button aria-label="Chat actions" aria-controls="recycled-menu">More</button>');
+  row.insertAdjacentHTML('afterend', '<li><a href="/c/other">Other</a></li>');
+  const trigger = row.querySelector('button');
+  let archived = false;
+  trigger.onclick = () => {
+    row.nextElementSibling.append(trigger);
+    document.body.insertAdjacentHTML('beforeend', '<div id="recycled-menu" role="menu"><button>Archive</button></div>');
+    document.querySelector('#recycled-menu button').onclick = () => { archived = true; };
+  };
+  window.eval(content);
+  (await waitFor(() => row.querySelector('.cgpt-cb'))).click();
+  [...document.querySelectorAll('#cgpt-action-bar button')].find(button => button.textContent === 'Archive').click();
+  await waitFor(() => archived || document.querySelector('.cgpt-bulk-modal')?.textContent.includes('0 of 1'));
+  assert.equal(archived, false);
+  assert.equal(row.querySelector('.cgpt-cb').checked, true);
 });
 
 it('confirms Delete chat while preserving attached files', t => exerciseDelete(t, false));

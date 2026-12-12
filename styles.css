@@ -234,6 +234,11 @@
 }
 .cgpt-title-rename .cgpt-icon { width: 13px; height: 13px; opacity: 0; }
 .cgpt-title-rename:is(:hover,:focus-visible) .cgpt-icon { opacity: 1; }
+.cgpt-title-rename[aria-busy="true"] { cursor: progress; }
+.cgpt-title-rename[aria-busy="true"] .cgpt-icon { opacity: .5; }
+@media (hover: none) {
+  .cgpt-title-rename .cgpt-icon { opacity: .75; }
+}
 .cgpt-title-rename:focus-visible, .cgpt-title-input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .cgpt-title-input {
   pointer-events: auto; min-width: 6ch; width: clamp(110px, 26vw, 360px);

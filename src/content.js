@@ -82,7 +82,7 @@ function observeMessages() {
   const transcript = document.querySelector('[role="region"][aria-label="Conversation"]') ||
     document.querySelector('main, [role="main"]');
   const older = new Set();
-  if (transcript && !transcript.querySelector('[data-virtualized-turn]')) {
+  if (transcript && !transcript.matches('[data-virtualized-turn]') && !transcript.querySelector('[data-virtualized-turn]')) {
     const turns = new Set();
     for (const message of transcript.querySelectorAll(turnBody)) {
       const wrapper = message.closest(turnWrapper);
@@ -117,10 +117,11 @@ function injectCheckboxes() {
     const name = link.getAttribute('aria-label') || link.textContent.trim() || 'chat';
     const existing = selectionInputs.get(link);
     const parent = link.parentElement;
-    const row = parent && parent.querySelectorAll(':scope > a[href]').length === 1 &&
+    const row = parent && parent !== nav && parent.querySelectorAll(':scope > a[href]').length === 1 &&
       getComputedStyle(parent).display !== 'contents' ? parent : link;
     if (existing?.parentElement?.parentElement === row) {
       controlsInUse.add(existing.parentElement);
+      if (existing === _lastCb && existing.dataset.chatId !== chatId) _lastCb = null;
       existing.dataset.index = idx;
       existing.dataset.chatId = chatId;
       existing.checked = _selectedIds.has(chatId);
@@ -151,13 +152,13 @@ function injectCheckboxes() {
       const currentChatId = cb.dataset.chatId || chatId;
       const currentNav = findHistorySidebar();
       const controls = currentNav?.querySelectorAll('.cgpt-cb') || [];
-      if (shiftSelection && currentNav?.contains(_lastCb) && _lastCb !== cb) {
+      if (shiftSelection && currentNav?.contains(_lastCb) && _lastCb !== cb && _visibleControl(_lastCb)) {
         const lo = Math.min(+_lastCb.dataset.index, +cb.dataset.index);
         const hi = Math.max(+_lastCb.dataset.index, +cb.dataset.index);
         const st = _lastCb.checked;
         controls.forEach(o => {
           const i = +o.dataset.index;
-          if (i >= lo && i <= hi) {
+          if (i >= lo && i <= hi && _visibleControl(o)) {
             st ? _selectedIds.add(o.dataset.chatId) : _selectedIds.delete(o.dataset.chatId);
           }
         });
@@ -166,7 +167,7 @@ function injectCheckboxes() {
       }
       for (const control of controls) control.checked = _selectedIds.has(control.dataset.chatId);
       _lastCb = cb;
-      _renderActionBar();
+      _renderActionBar(currentNav);
     });
     const select = document.createElement('label');
     select.className = 'cgpt-select-control';
@@ -266,12 +267,13 @@ function _renderActionBar(nav = findHistorySidebar()) {
 let _bulkRunning = false;
 
 function _selectAll() {
-  document.querySelectorAll('.cgpt-cb').forEach(cb => {
-    if (!cb.getClientRects().length) return;
+  const nav = findHistorySidebar();
+  nav?.querySelectorAll('.cgpt-cb').forEach(cb => {
+    if (!_visibleControl(cb)) return;
     cb.checked = true;
     _selectedIds.add(cb.dataset.chatId);
   });
-  _renderActionBar();
+  _renderActionBar(nav);
 }
 
 function _deselectAll() {
@@ -318,12 +320,13 @@ function _visibleControl(element) {
     !element.closest('[aria-hidden="true"], [hidden], [inert]');
 }
 
+const chatActionTriggers = 'button[aria-label="Chat actions" i], button[data-testid="history-item-options"], button[data-testid*="conversation-options"]';
+
 function _findChatActions(link) {
   const links = 'a[href*="/c/"], a[href*="/uc/"]';
-  const triggers = 'button[aria-label="Chat actions" i], button[data-testid="history-item-options"], button[data-testid*="conversation-options"]';
   for (let row = link; row && (row === link || row.querySelectorAll(links).length === 1); row = row.parentElement) {
     if (row.matches('aside, nav, [role="navigation"], main')) break;
-    const candidates = [...row.querySelectorAll(triggers)].filter(_visibleControl);
+    const candidates = [...row.querySelectorAll(chatActionTriggers)].filter(_visibleControl);
     if (candidates.length) return candidates.length === 1 ? candidates[0] : null;
   }
   return null;
@@ -412,6 +415,9 @@ async function _applyNativeAction(link, id, action) {
   const item = await _openChatMenu(trigger, action);
   if (!item || !link.isConnected || conversationId(link.pathname) !== id || !_s.bulkActions) return false;
   const sidebar = findHistorySidebar();
+  // ChatGPT may recycle a row or its menu trigger while the menu opens.
+  if (!sidebarChatLinks(sidebar).includes(link) || _findChatActions(link) !== trigger ||
+      !_ownChatMenu(trigger)?.contains(item)) return false;
   item.click();
   if (action === 'delete' && !await _confirmNativeDelete(existingDialogs)) return false;
 
@@ -612,13 +618,20 @@ function _connectExploreShortcut(button, native) {
   });
 }
 
+const compactShortcutSelector = Object.keys(compactItems).flatMap(name => [
+  '[data-octane-navigation-item="' + name + '"]', 'a[href="/' + name + '"]',
+  'a[aria-label="' + name + '" i]', 'button[aria-label="' + name + '" i]',
+]).join(', ');
+
 function setupCompactSidebar() {
-  const nav = findSidebarRoot();
+  const nav = findSidebarRoot(document, region => region.querySelector(compactShortcutSelector));
   if (!nav) { _clearCompactSidebar(); return; }
   const sources = [];
   const seen = new Set();
   for (const native of nav.querySelectorAll('a, button')) {
     if (native.closest('#cgpt-icon-grid, main, [role="main"], [role="dialog"], dialog, [role="menu"], [hidden], [inert]') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
+    if (native.parentElement.closest('[aria-hidden="true"]') ||
+        (native.getAttribute('aria-hidden') === 'true' && !native.hasAttribute('data-cgpt-explore-source'))) continue;
     const href = native.getAttribute('href') || '';
     const label = (native.getAttribute('aria-label') || native.textContent).trim();
     const name = native.getAttribute('data-octane-navigation-item') || href.match(/^\/([a-z_]+)(?:[/?#]|$)/)?.[1] || label.toLowerCase();
@@ -673,7 +686,8 @@ function setupCompactSidebar() {
 // FEATURE 8 — Date Groups
 // ---------------------------------------------------------------------------
 let dateGroupsScheduled = false;
-const collapsedDates = new Set();
+let collapsedDates = new WeakMap();
+let hiddenDateRows = new Set();
 
 function _bucket(value) {
   const created = typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
@@ -696,54 +710,76 @@ function _scheduleDateGroups() {
   });
 }
 
+// Resolve the row structurally. Its actions have no layout while collapsed.
+function dateGroupRow(link, nav, singleRows) {
+  let row = link;
+  for (let parent = link.parentElement; parent && parent !== nav; parent = parent.parentElement) {
+    if (parent.matches('ul, ol, section, aside, nav, [role="list"], [role="navigation"]')) break;
+    if (!singleRows.has(parent)) {
+      singleRows.set(parent, parent.querySelectorAll('a[href]').length === 1 &&
+        !parent.querySelector('h1, h2, h3, h4, [role="heading"]'));
+    }
+    if (!singleRows.get(parent)) break;
+    if (parent.matches('li, [role="listitem"]') || parent.querySelector(chatActionTriggers)) return parent;
+    if (parent.classList.contains('cgpt-select-row')) row = parent;
+  }
+  return row;
+}
+
 function setupDateGroups() {
   const nav = findHistorySidebar();
   if (!nav) return;
-  const groups = new Map();
+  const singleRows = new Map();
+  const headings = new Set(nav.querySelectorAll('[data-cgpt-dg-hdr]'));
+  const hidden = new Set();
+  let previous;
   for (const link of sidebarChatLinks(nav)) {
     const date = conversationDates.get(conversationId(link.pathname));
     const bucket = date ? _bucket(date.time) : null;
-    const actions = _findChatActions(link);
-    let row = _sidebarRow(link);
-    if (actions) {
-      for (let candidate = link.parentElement; candidate && candidate !== nav; candidate = candidate.parentElement) {
-        if (!candidate.contains(actions)) continue;
-        row = candidate;
-        break;
-      }
-    } else if (row === link && link.parentElement?.classList.contains('cgpt-select-row')) {
-      row = link.parentElement;
-    }
-    row.classList.toggle('cgpt-dg-hidden', Boolean(bucket && collapsedDates.has(bucket)));
-    if (!bucket) continue;
-    if (!groups.has(bucket)) groups.set(bucket, row);
-  }
+    if (!bucket) { previous = null; continue; }
+    const row = dateGroupRow(link, nav, singleRows);
+    const section = row.parentElement;
+    if (!collapsedDates.has(section)) collapsedDates.set(section, new Set());
+    const collapsed = collapsedDates.get(section);
+    if (collapsed.has(bucket)) hidden.add(row);
 
-  for (const heading of nav.querySelectorAll('[data-cgpt-dg-hdr]')) {
-    if (heading.nextElementSibling === groups.get(heading.dataset.cgptDgHdr)) groups.delete(heading.dataset.cgptDgHdr);
-    else heading.remove();
-  }
-  for (const [bucket, row] of groups) {
-    const heading = document.createElement(row.matches('li') ? 'li' : 'div');
-    heading.dataset.cgptDgHdr = bucket;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'cgpt-dg-hdr';
-    button.innerHTML = modusIcon('chevron');
-    button.append(document.createTextNode(bucket));
-    button.setAttribute('aria-expanded', String(!collapsedDates.has(bucket)));
+    let before = row.previousElementSibling;
+    const existing = headings.has(before) ? before : null;
+    if (existing) before = existing.previousElementSibling;
+    const contiguous = previous?.bucket === bucket && previous.row === before;
+    previous = { bucket, row };
+    if (contiguous) continue;
+
+    let heading = existing;
+    if (heading?.dataset.cgptDgHdr === bucket) {
+      headings.delete(heading);
+    } else {
+      heading = document.createElement(row.matches('li') ? 'li' : 'div');
+      heading.dataset.cgptDgHdr = bucket;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cgpt-dg-hdr';
+      button.innerHTML = modusIcon('chevron');
+      button.append(document.createTextNode(bucket));
+      heading.append(button);
+      row.before(heading);
+    }
+    const button = heading.firstElementChild;
+    button.setAttribute('aria-expanded', String(!collapsed.has(bucket)));
     button.onclick = () => {
-      if (!collapsedDates.delete(bucket)) collapsedDates.add(bucket);
-      button.setAttribute('aria-expanded', String(!collapsedDates.has(bucket)));
+      if (!collapsed.delete(bucket)) collapsed.add(bucket);
       setupDateGroups();
     };
-    heading.append(button);
-    row.before(heading);
   }
+  for (const heading of headings) heading.remove();
+  for (const row of hiddenDateRows) if (!hidden.has(row)) row.classList.remove('cgpt-dg-hidden');
+  for (const row of hidden) row.classList.add('cgpt-dg-hidden');
+  hiddenDateRows = hidden;
 }
 
 function teardownDateGroups() {
-  collapsedDates.clear();
+  collapsedDates = new WeakMap();
+  hiddenDateRows.clear();
   document.querySelectorAll('[data-cgpt-dg-hdr]').forEach(el => el.remove());
   document.querySelectorAll('.cgpt-dg-hidden').forEach(el => el.classList.remove('cgpt-dg-hidden'));
 }

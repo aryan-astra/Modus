@@ -23,6 +23,18 @@ it('keeps sidebar shortcuts out of chat messages and dialogs', t => {
   assert.equal(findHistorySidebar(doc), null);
 });
 
+it('does not promote transcript navigation or its surrounding shell to a sidebar', t => {
+  const doc = page(t, `<div id="shell">
+    <aside><a href="/c/real">Saved</a></aside>
+    <section role="region" aria-label="Conversation"><nav>
+      <a href="/">Home</a><a href="/c/a">Citation</a><a href="/c/b">Citation</a>
+    </nav></section>
+  </div>`);
+  assert.equal(findHistorySidebar(doc), doc.querySelector('aside'));
+  assert.equal(findSidebarRoot(doc), doc.querySelector('aside'));
+  assert.deepEqual(sidebarChatLinks(doc.getElementById('shell')).map(link => link.textContent), ['Saved']);
+});
+
 it('finds the shared sidebar across split navigation regions', t => {
   const doc = page(t, `<div class="sidebar-shell">
     <nav aria-label="Sidebar"><a href="/">New chat</a></nav>

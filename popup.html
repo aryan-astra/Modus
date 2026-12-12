@@ -15,16 +15,22 @@
       <span id="ext-version"></span>
     </header>
     <aside class="release-notice" id="release-notice" aria-labelledby="release-heading" hidden>
-      <span class="release-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 4v11m-4-4 4 4 4-4M5 16v4h14v-4"/>
-        </svg>
-      </span>
+      <template id="release-art">
+        <picture class="release-icon">
+          <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcset="assets/ink-bloom.webp">
+          <img src="assets/ink-bloom.png" width="44" height="44" alt="">
+        </picture>
+      </template>
       <div class="release-copy">
         <strong id="release-heading">Update available</strong>
         <p id="release-version"></p>
       </div>
-      <a id="release-link" target="_blank" rel="noopener noreferrer">View release <span aria-hidden="true">↗</span></a>
+      <a id="release-link" target="_blank" rel="noopener noreferrer">
+        View release
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 15 15 5M6 5h9v9"/>
+        </svg>
+      </a>
     </aside>
     <span id="release-announcement" class="visually-hidden" role="status"></span>
     <div class="settings-tabs" role="tablist" aria-label="Modus settings">

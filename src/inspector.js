@@ -100,9 +100,9 @@ function observedConversation(id) {
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
   const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
-  const detail = sameReply || newerDetail ? history.data : null;
-  const data = { requested: reply?.requested ?? detail?.requested };
-  for (const field of ['model', 'used', 'output', 'total', 'files', 'finish']) {
+  const detail = newerDetail || (sameReply && history.request > turn.request) ? history.data : null;
+  const data = { requested: reply?.requested ?? detail?.requested, files: sameReply ? history.data.files : detail?.files };
+  for (const field of ['model', 'used', 'output', 'total', 'finish']) {
     data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {

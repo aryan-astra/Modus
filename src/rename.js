@@ -7,16 +7,20 @@ let titleRename;
 
 function findNativeTitle(id, current) {
   if (!id) return null;
-  const sidebarTitle = _findChatLink(id)?.textContent.trim();
+  let sidebarTitle;
   for (const header of document.querySelectorAll('header')) {
+    if (header.closest('dialog, [role="dialog"], [role="alertdialog"], [hidden], [inert], [aria-hidden="true"], [data-message-author-role], [data-message-role]')) continue;
     if (!header.querySelector('button[aria-label="Chat actions"]')) continue;
     const visible = element => element === current || element.getClientRects().length;
     const known = [...header.querySelectorAll(titleSelectors)].find(visible);
     if (known) return known;
+    // A layout refresh can run while our editor temporarily hides the title.
+    if (current?.hasAttribute('data-modus-editing') && header.contains(current)) return current;
+    sidebarTitle ??= _findChatLink(id)?.textContent.trim() || '';
     if (!sidebarTitle) continue;
     const match = [...header.querySelectorAll('h1, h2, [role="heading"], span, div')].find(element =>
       visible(element) && !element.closest('button, a, [role="button"]') &&
-      !element.querySelector('button, a, [role="button"]') && element.textContent.trim() === sidebarTitle);
+      !element.querySelector('button:not(.cgpt-title-rename), a, [role="button"]') && element.textContent.trim() === sidebarTitle);
     if (match) return match;
   }
   return null;
@@ -24,7 +28,7 @@ function findNativeTitle(id, current) {
 
 export function setupTitleRename() {
   const id = conversationId(location.pathname);
-  const title = findNativeTitle(id, titleRename?.title);
+  const title = findNativeTitle(id, titleRename?.id === id ? titleRename.title : null);
   if (titleRename?.title === title && titleRename?.id === id && titleRename.button.isConnected) return;
   if (titleRename) {
     titleRename.cancel?.();

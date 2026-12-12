@@ -1,7 +1,8 @@
 import { conversationId } from '../context-data.js';
 
 export const sidebarLandmark = 'aside, nav, [role="navigation"], [role="complementary"], [data-desktop-sidebar], [data-sidebar], [id*="sidebar" i], [data-testid*="sidebar" i], [aria-label="Chat history" i]';
-const conversationBody = 'main, [role="main"], [data-message-author-role], [data-message-role], dialog, [role="dialog"], [role="alertdialog"], [role="menu"]';
+const conversationRoot = 'main, [role="main"], [role="region"][aria-label="Conversation"]';
+const conversationBody = conversationRoot + ', [data-message-author-role], [data-message-role], dialog, [role="dialog"], [role="alertdialog"], [role="menu"]';
 const hiddenSidebar = '[hidden], [inert], [aria-hidden="true"]';
 
 export function sidebarChatLinks(root) {
@@ -22,24 +23,32 @@ function* sidebarRegions(root) {
     if (region.checkVisibility?.({ visibilityProperty: true }) === false &&
         region.ownerDocument.defaultView.getComputedStyle(region).display !== 'contents') continue;
     for (let owner = region; owner && owner !== root.body && owner !== root; owner = owner.parentElement) {
-      if (examined.has(owner) || owner.querySelector('main, [role="main"]')) break;
+      if (examined.has(owner) || owner.querySelector(conversationRoot)) break;
       examined.add(owner);
       if (!owner.matches('a, button')) yield owner;
     }
   }
 }
 
-export function findSidebarRoot(root = document) {
+export function findSidebarRoot(root = document, hasShortcuts) {
+  let shortcuts;
+  let navigation;
   let fallback;
   for (const region of sidebarRegions(root)) {
     const hasNewChat = region.querySelector('a[href="/"], [data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]');
+    // The narrow navigation rail can load after the full sidebar. Both have
+    // New chat and Search, but only the full sidebar has the tool shortcuts.
+    const tools = hasShortcuts?.(region);
+    if (tools && hasNewChat) return region;
+    if (tools) shortcuts ??= region;
     if (hasNewChat && region.querySelector('a[href]:not([href="/"]), [data-octane-navigation-item]:not([data-octane-navigation-item="new_chat"])')) {
-      return region;
+      if (!hasShortcuts) return region;
+      navigation ??= region;
     }
     if (hasNewChat || region.matches('[data-desktop-sidebar], [aria-label="Sidebar" i], [data-sidebar]')) fallback = region;
     else fallback ??= region;
   }
-  return fallback ?? null;
+  return shortcuts ?? navigation ?? fallback ?? null;
 }
 
 export function findHistorySidebar(root = document) {

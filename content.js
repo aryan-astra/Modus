@@ -508,6 +508,14 @@ function modusIcon(name) {
 }
 
 // src/export.js
+const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
+const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
+const messageSelector = modern + ', ' + legacy;
+function transcriptTurns(doc) {
+  const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]');
+  return (transcript || doc).querySelectorAll(messageSelector);
+}
+
 function extractFromDOM(doc = document, model = null) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
@@ -515,13 +523,11 @@ function extractFromDOM(doc = document, model = null) {
   const titleEl = doc.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
   const title = titleEl?.textContent.trim() || doc.title.trim() || 'Untitled';
 
-  const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]') || doc;
-  const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
-  const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
+  const turns = transcriptTurns(doc);
   const seen = new Set();
   const msgs = [];
   // One page can contain both layouts, including two wrappers for one turn.
-  for (const node of transcript.querySelectorAll(modern + ', ' + legacy)) {
+  for (const node of turns) {
     const modernTurn = node.matches(modern);
     if (!modernTurn && (node.closest(modern) || node.querySelector(modern))) continue;
     const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||
@@ -750,55 +756,38 @@ function readTranscript() {
 // messaging carries the result. Never send transcript text through postMessage.
 let readingForExport = false;
 
+// Chrome throttles timers in inactive tabs. The worker asks for progress
+// while the page loads. Composer animations must not delay a ready chat.
+let lastSample;
 function readExportPage(id) {
-  readingForExport = true;
-  return new Promise(resolve => {
-    let quiet, deadline;
-    const root = 'main, [role="main"], [role="region"][aria-label="Conversation"]';
-    const observer = new MutationObserver(records => {
-      if (records.some(({ target, addedNodes }) =>
-        (target.parentElement?.closest(root) || target.closest?.(root)) ||
-        [...addedNodes].some(n => n.nodeType === 1 && (n.matches(root) || n.querySelector(root))))) schedule();
-    });
-    function finish(chat) {
-      document.removeEventListener('visibilitychange', adopted);
-      observer.disconnect();
-      clearTimeout(quiet);
-      clearTimeout(deadline);
-      resolve(chat);
-    }
-    function adopted() {
-      if (!document.hidden) {
-        readingForExport = false;
-        finish(null);
-      }
-    }
-    document.addEventListener('visibilitychange', adopted);
-    function inspect() {
-      if (conversationId(location.pathname) !== id) return finish(null);
-      if (document.readyState === 'loading' || document.querySelector('[data-testid="stop-button"]')) return schedule();
-      const chat = readTranscript();
-      if (!chat?.messages.length) return schedule();
-      finish(chat);
-    }
-    function schedule() {
-      clearTimeout(quiet);
-      quiet = setTimeout(inspect, 900);
-    }
-    deadline = setTimeout(() => finish(null), 21000);
-    observer.observe(document, { subtree: true, childList: true, characterData: true });
-    schedule();
-  });
+  if (!id || conversationId(location.pathname) !== id) return null;
+  if (!readingForExport) {
+    readingForExport = true;
+    document.addEventListener('visibilitychange', () => {
+      readingForExport = false;
+      lastSample = undefined;
+    }, { once: true });
+  }
+  if (document.readyState === 'loading' || document.querySelector('[data-testid="stop-button"]')) {
+    lastSample = undefined;
+    return { pending: true };
+  }
+  const turns = transcriptTurns(document);
+  const last = turns[turns.length - 1];
+  const sample = last && [id, turns.length, last.textContent.length, document.title].join('|');
+  const ready = sample && sample === lastSample;
+  lastSample = sample;
+  if (ready) {
+    const chat = readTranscript();
+    if (chat?.messages.length) return chat;
+  }
+  return { pending: true };
 }
 
 chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.tab || message?.type !== 'modus-read-chat') return false;
-  if (!message.id || conversationId(location.pathname) !== message.id || readingForExport) {
-    respond(null);
-    return false;
-  }
-  readExportPage(message.id).then(respond, () => respond(null));
-  return true;
+  respond(readExportPage(message.id));
+  return false;
 });
 
 function loadExportChat(id, path, signal) {
@@ -818,6 +807,7 @@ function loadExportChat(id, path, signal) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
+      else if (chat?.error === 'timeout') reject(new Error('ChatGPT took too long to load. Retry when the connection improves.'));
       else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));
@@ -1588,8 +1578,7 @@ async function _storeGet(keys) {
 // ---------------------------------------------------------------------------
 const transcriptSelector = 'main, [role="main"], [role="region"][aria-label="Conversation"]';
 const turnWrapper = '[data-turn-id], [data-turn], [data-testid^="conversation-turn-"]';
-const turnBody = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
-const transcriptMarkers = turnWrapper + ', ' + turnBody + ', [data-virtualized-turn]';
+const transcriptMarkers = turnWrapper + ', ' + messageSelector + ', [data-virtualized-turn]';
 let transcriptFrame = 0;
 let renderedTurns = new Set();
 
@@ -1614,7 +1603,7 @@ function observeMessages() {
   const older = new Set();
   if (transcript && !transcript.matches('[data-virtualized-turn]') && !transcript.querySelector('[data-virtualized-turn]')) {
     const turns = new Set();
-    for (const message of transcript.querySelectorAll(turnBody)) {
+    for (const message of transcript.querySelectorAll(messageSelector)) {
       const wrapper = message.closest(turnWrapper);
       turns.add(wrapper && transcript.contains(wrapper) ? wrapper : message);
     }
@@ -2554,7 +2543,7 @@ const _mutObs = new MutationObserver(mutations => {
       if (!_s.lagFix || transcriptFrame) continue;
       if (mutation.type === 'attributes' && mutation.attributeName === 'data-virtualized-turn') {
         scheduleVirtualization();
-      } else if (mutation.type === 'childList' && !element.closest(turnBody)) {
+      } else if (mutation.type === 'childList' && !element.closest(messageSelector)) {
         const changed = [...mutation.addedNodes, ...mutation.removedNodes];
         if (changed.some(node => node.nodeType === 1 &&
             (node.matches(transcriptMarkers) || node.querySelector(transcriptMarkers)))) scheduleVirtualization();

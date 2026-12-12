@@ -47,7 +47,7 @@ export function exportFromTab(port) {
       if (!url) return finish({ error: 'unavailable' });
       chrome.tabs.onActivated.addListener(activated);
       chrome.tabs.onRemoved.addListener(removed);
-      timer = setTimeout(() => finish({ error: 'timeout' }), 25000);
+      timer = setTimeout(() => finish({ error: 'timeout' }), 75000);
       const tab = await chrome.tabs.create({ active: false, windowId: port.sender.tab.windowId, url });
       tabId = tab.id;
       if (tab.active) return activated({ tabId });
@@ -62,6 +62,10 @@ export function exportFromTab(port) {
           chat = await chrome.tabs.sendMessage(tabId, query, { frameId: 0 });
         } catch {
           await new Promise(resolve => setTimeout(resolve, 250));
+          continue;
+        }
+        if (chat?.pending) {
+          await new Promise(resolve => setTimeout(resolve, 900));
           continue;
         }
         if (chat?.chatId !== message.id || !chat.messages?.length) return finish({ error: 'unavailable' });

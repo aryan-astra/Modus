@@ -17,7 +17,7 @@ import { DEFAULT_SETTINGS, loadSettings, settingValue } from './settings.js';
 import { loadExportChat, readTranscript } from './export-reader.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
-  toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
+  messageSelector, toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
   downloadBlob, printHtml,
 } from './export.js';
 
@@ -58,8 +58,7 @@ async function _storeGet(keys) {
 // ---------------------------------------------------------------------------
 const transcriptSelector = 'main, [role="main"], [role="region"][aria-label="Conversation"]';
 const turnWrapper = '[data-turn-id], [data-turn], [data-testid^="conversation-turn-"]';
-const turnBody = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
-const transcriptMarkers = turnWrapper + ', ' + turnBody + ', [data-virtualized-turn]';
+const transcriptMarkers = turnWrapper + ', ' + messageSelector + ', [data-virtualized-turn]';
 let transcriptFrame = 0;
 let renderedTurns = new Set();
 
@@ -84,7 +83,7 @@ function observeMessages() {
   const older = new Set();
   if (transcript && !transcript.matches('[data-virtualized-turn]') && !transcript.querySelector('[data-virtualized-turn]')) {
     const turns = new Set();
-    for (const message of transcript.querySelectorAll(turnBody)) {
+    for (const message of transcript.querySelectorAll(messageSelector)) {
       const wrapper = message.closest(turnWrapper);
       turns.add(wrapper && transcript.contains(wrapper) ? wrapper : message);
     }
@@ -1024,7 +1023,7 @@ const _mutObs = new MutationObserver(mutations => {
       if (!_s.lagFix || transcriptFrame) continue;
       if (mutation.type === 'attributes' && mutation.attributeName === 'data-virtualized-turn') {
         scheduleVirtualization();
-      } else if (mutation.type === 'childList' && !element.closest(turnBody)) {
+      } else if (mutation.type === 'childList' && !element.closest(messageSelector)) {
         const changed = [...mutation.addedNodes, ...mutation.removedNodes];
         if (changed.some(node => node.nodeType === 1 &&
             (node.matches(transcriptMarkers) || node.querySelector(transcriptMarkers)))) scheduleVirtualization();

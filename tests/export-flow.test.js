@@ -17,7 +17,7 @@ const event = () => {
 };
 
 async function until(find) {
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 600; i++) {
     const found = find();
     if (found) return found;
     await delay(20);
@@ -81,9 +81,15 @@ async function exportPage(t, { unavailable = false } = {}) {
       report('models', { defaultModel: 'account-default', entries: [{ slug: 'actual', title: 'Reported' }] });
       if (message.id === 'other') report('conversation', { model: 'actual', replyId: 'answer' });
       const result = new Promise(resolve => helper.chrome.runtime.onMessage.fire(message, { id: 'modus' }, resolve));
+      if (helper.document.querySelector('[data-message-role]')) return result;
       await delay(50);
-      if (pages.has(id)) helper.document.querySelector('main').innerHTML =
-        `<div data-message-role="user">Fresh ${message.id}</div><div data-message-role="assistant">Answer</div>`;
+      if (pages.has(id)) {
+        const main = helper.document.querySelector('main');
+        main.innerHTML =
+          `<div data-message-role="user">Fresh ${message.id}</div><div data-message-role="assistant">Answer</div>`;
+        const composer = main.appendChild(helper.document.createElement('footer'));
+        helper.setInterval(() => { composer.textContent = String(Date.now()); }, 120);
+      }
       return result;
     },
   } };

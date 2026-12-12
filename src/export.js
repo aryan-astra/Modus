@@ -1,5 +1,13 @@
 import { conversationId } from './context-data.js';
 
+const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
+const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
+export const messageSelector = modern + ', ' + legacy;
+export function transcriptTurns(doc) {
+  const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]');
+  return (transcript || doc).querySelectorAll(messageSelector);
+}
+
 export function extractFromDOM(doc = document, model = null) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
@@ -7,13 +15,11 @@ export function extractFromDOM(doc = document, model = null) {
   const titleEl = doc.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
   const title = titleEl?.textContent.trim() || doc.title.trim() || 'Untitled';
 
-  const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]') || doc;
-  const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
-  const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
+  const turns = transcriptTurns(doc);
   const seen = new Set();
   const msgs = [];
   // One page can contain both layouts, including two wrappers for one turn.
-  for (const node of transcript.querySelectorAll(modern + ', ' + legacy)) {
+  for (const node of turns) {
     const modernTurn = node.matches(modern);
     if (!modernTurn && (node.closest(modern) || node.querySelector(modern))) continue;
     const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||

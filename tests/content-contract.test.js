@@ -371,7 +371,10 @@ it('applies rendering containment only to older turns in non-virtualized chats',
   assert.equal(transcript.querySelectorAll('[data-cgpt-lite-turn]').length, 0);
 });
 
-it('opens the row-owned menu and confirms Delete chat while preserving its attached files', async t => {
+it('confirms Delete chat while preserving attached files', t => exerciseDelete(t, false));
+it('stops if ChatGPT replaces the file checkbox with another checked control', t => exerciseDelete(t, true));
+
+async function exerciseDelete(t, replaceCheckbox) {
   const { dom, window } = fakePage('/c/test-chat');
   t.after(() => dom.window.close());
   const { document } = window;
@@ -389,6 +392,10 @@ it('opens the row-owned menu and confirms Delete chat while preserving its attac
         trigger.setAttribute('aria-expanded', 'false');
         document.body.insertAdjacentHTML('beforeend', '<div role="alertdialog" aria-label="Delete chat?"><label><input type="checkbox" checked>Also delete files uploaded or created in this chat</label><button>Cancel</button><button>Delete chat</button></div>');
         const dialog = document.querySelector('[role="alertdialog"]');
+        if (replaceCheckbox) {
+          const box = dialog.querySelector('input');
+          box.onchange = () => { box.outerHTML = '<input type="checkbox" checked>'; };
+        }
         dialog.lastElementChild.onclick = () => {
           assert.equal(dialog.querySelector('input').checked, false);
           deleted = true;
@@ -405,8 +412,12 @@ it('opens the row-owned menu and confirms Delete chat while preserving its attac
   assert.ok(sheet.classList.contains('cgpt-glass'));
   assert.equal(sheet.querySelector('button[autofocus]').textContent, 'Cancel');
   [...sheet.querySelectorAll('button')].find(button => button.textContent === 'Delete').click();
-  await waitFor(() => deleted && !document.getElementById('cgpt-action-bar'));
-});
+  if (replaceCheckbox) {
+    await waitFor(() => document.querySelector('.cgpt-bulk-modal')?.textContent.includes('0 of 1'));
+    assert.equal(deleted, false);
+    assert.equal(row.querySelector('.cgpt-cb').checked, true);
+  } else await waitFor(() => deleted && !document.getElementById('cgpt-action-bar'));
+}
 
 it('keeps a chat selected after an archive replaces its row without removing the chat', async t => {
   const { dom, window } = fakePage('/c/test-chat');

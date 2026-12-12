@@ -352,12 +352,14 @@ async function _openChatMenu(trigger, action) {
   };
   if (trigger.getAttribute('aria-expanded') !== 'true' && !_ownChatMenu(trigger)) {
     // Native popovers use keyboard activation. Other layouts use a click handler.
-    if (trigger.getAttribute('aria-haspopup') === 'menu') _dispatchMenuKey(trigger, 'Enter');
+    const keyboard = trigger.getAttribute('aria-haspopup') === 'menu';
+    if (keyboard) _dispatchMenuKey(trigger, 'Enter');
+    else trigger.click();
     if (!await _waitForControl(() => _ownChatMenu(trigger) || trigger.getAttribute('aria-expanded') === 'true', 150)) {
-      trigger.click();
+      if (!trigger.isConnected) return null;
+      if (keyboard) trigger.click();
+      else _dispatchMenuKey(trigger, 'Enter');
     }
-    if (!_ownChatMenu(trigger) && trigger.getAttribute('aria-expanded') !== 'true' &&
-        trigger.getAttribute('aria-haspopup') !== 'menu') _dispatchMenuKey(trigger, 'Enter');
   }
   const item = await _waitForControl(option);
   if (!item) {
@@ -383,16 +385,18 @@ async function _confirmNativeDelete(existingDialogs) {
   const { dialog, confirm } = notice;
   // ChatGPT has a checked-by-default option to also delete the chat's files.
   // Bulk Delete authorizes the conversation only.
-  for (const checkbox of dialog.querySelectorAll('input[type="checkbox"], [role="checkbox"]')) {
-    const checked = () => checkbox.matches(':checked, [aria-checked="true"], [data-state="checked"]');
-    if (!checked()) continue;
-    if (_visibleControl(checkbox)) checkbox.click();
-    if (!await _waitForControl(() => dialog.isConnected && !checked(), 500)) {
-      _nativeControl(dialog, 'button', 'cancel')?.click();
-      return false;
-    }
+  const boxes = 'input[type="checkbox"], [role="checkbox"]';
+  const checked = box => box.matches(':checked, :indeterminate, [aria-checked="true"], [aria-checked="mixed"], [data-state="checked"]');
+  for (const box of dialog.querySelectorAll(boxes)) {
+    if (dialog.contains(box) && checked(box) && _visibleControl(box)) box.click();
   }
-  if (!dialog.isConnected || !_visibleControl(confirm) || !_s.bulkActions) return false;
+  // Native UI may replace the controls on change. Re-read the live dialog.
+  const safe = () => dialog.isConnected && dialog.contains(confirm) && _visibleControl(confirm) &&
+    ![...dialog.querySelectorAll(boxes)].some(checked);
+  if (!await _waitForControl(safe, 500) || !_s.bulkActions || !safe()) {
+    _nativeControl(dialog, 'button', 'cancel')?.click();
+    return false;
+  }
   confirm.click();
   return true;
 }

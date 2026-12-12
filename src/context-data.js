@@ -32,7 +32,7 @@ export function observedEndpoint(input, method, origin) {
   if (method === 'POST' && /^\/(?:f\/)?conversation$/.test(path)) return { kind: 'turn' };
   if (path === '/conversation/init' && ['GET', 'POST'].includes(method)) return { kind: 'init' };
   if (method === 'GET') {
-    if (path === '/conversations') return { kind: 'conversations' };
+    if (path.endsWith('/conversations')) return { kind: 'conversations' };
     if (path === '/models') return { kind: 'models' };
     if (/^\/accounts\/(?:optimized\/)?check(?:\/[^/]+)?$/.test(path)) return { kind: 'account' };
     if (path === '/images/bootstrap') return { kind: 'images' };
@@ -152,6 +152,7 @@ function messageTime(value) {
 // same metadata fields used for known endpoints.
 export function identifyResponse(endpoint, value) {
   if (!value || typeof value !== 'object') return null;
+  if (endpoint.kind === 'conversations' && Array.isArray(value.data)) return { endpoint, data: value.data };
   const data = value.data && typeof value.data === 'object' && !Array.isArray(value.data) ? value.data : value;
   const history = data.conversation?.current_node ? data.conversation : data;
   const id = chatIdentifier(history.conversation_id ?? history.id ?? endpoint.id);
@@ -236,7 +237,7 @@ export function projectResponse(endpoint, data) {
       count: Array.isArray(data.memories) ? data.memories.length : null };
     case 'instructions': return { enabled: typeof data.enabled === 'boolean' ? data.enabled : null };
     case 'conversations': {
-      const items = data.items ?? data.conversations;
+      const items = Array.isArray(data) ? data : data.items ?? data.conversations;
       if (!Array.isArray(items)) return null;
       return items.slice(0, 500).flatMap(item => {
         const id = chatIdentifier(item?.id);

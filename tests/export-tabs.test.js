@@ -22,7 +22,7 @@ function fixture(t) {
     disconnect: () => port.onDisconnect.fire(),
   };
   const tabs = {
-    onActivated: event(),
+    onActivated: event(), onRemoved: event(),
     create: async options => { created.push(options); return {id: 8}; },
     remove: async id => closed.push(id),
     sendMessage: async (id, query, target) => {
@@ -51,6 +51,7 @@ it('opens one selected project chat in the same window and cleans up only its ow
   assert.equal(replies[0].chatId, 'b');
   assert.deepEqual(closed, [8]);
   assert.equal(tabs.onActivated.size, 0);
+  assert.equal(tabs.onRemoved.size, 0);
 });
 
 it('never navigates to another origin, invalid chat route, wrong id, or arbitrary page', async t => {
@@ -96,4 +97,18 @@ it('leaves an export tab alone if the user switches to it', async t => {
   await tick();
   assert.deepEqual(closed, []);
   assert.equal(replies[0].error, 'activated');
+});
+
+it('stops immediately when the helper is closed and ignores other tab closures', async t => {
+  const { start, tabs, closed, replies } = fixture(t);
+  tabs.sendMessage = () => new Promise(() => {});
+  start();
+  await tick();
+  tabs.onRemoved.fire(99);
+  assert.deepEqual(replies, []);
+  tabs.onRemoved.fire(8);
+  assert.deepEqual(replies, [{ error: 'closed' }]);
+  assert.deepEqual(closed, []);
+  assert.equal(tabs.onRemoved.size, 0);
+  assert.equal(tabs.onActivated.size, 0);
 });

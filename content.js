@@ -1627,7 +1627,14 @@ function observeMessages() {
 // ---------------------------------------------------------------------------
 // FEATURE 2 — Bulk Checkbox Injection
 // ---------------------------------------------------------------------------
-let _selectedIds = new Set();
+// The sidebar can recycle a row while its chat remains selected.
+const selectedChats = new Map();
+function setChatSelection(control, selected) {
+  const { chatId, chatPath } = control.dataset;
+  if (selected) selectedChats.set(chatId, chatPath);
+  else selectedChats.delete(chatId);
+}
+
 let _lastCb = null;
 const previouslyEncrypted = new Set();
 const selectionInputs = new WeakMap();
@@ -1651,7 +1658,8 @@ function injectCheckboxes() {
       if (existing === _lastCb && existing.dataset.chatId !== chatId) _lastCb = null;
       existing.dataset.index = idx;
       existing.dataset.chatId = chatId;
-      existing.checked = _selectedIds.has(chatId);
+      existing.dataset.chatPath = link.pathname;
+      existing.checked = selectedChats.has(chatId);
       existing.setAttribute('aria-label', `Select ${name}`);
       return;
     }
@@ -1666,7 +1674,8 @@ function injectCheckboxes() {
     cb.type = 'checkbox'; cb.className = 'cgpt-cb';
     cb.setAttribute('aria-label', `Select ${name}`);
     cb.dataset.chatId = chatId; cb.dataset.index = idx;
-    cb.checked = _selectedIds.has(chatId);
+    cb.dataset.chatPath = link.pathname;
+    cb.checked = selectedChats.has(chatId);
 
     let shiftSelection = false;
     cb.addEventListener('click', e => {
@@ -1676,7 +1685,6 @@ function injectCheckboxes() {
     });
     cb.addEventListener('change', e => {
       e.stopPropagation();
-      const currentChatId = cb.dataset.chatId || chatId;
       const currentNav = findHistorySidebar();
       const controls = currentNav?.querySelectorAll('.cgpt-cb') || [];
       if (shiftSelection && currentNav?.contains(_lastCb) && _lastCb !== cb && _visibleControl(_lastCb)) {
@@ -1686,13 +1694,13 @@ function injectCheckboxes() {
         controls.forEach(o => {
           const i = +o.dataset.index;
           if (i >= lo && i <= hi && _visibleControl(o)) {
-            st ? _selectedIds.add(o.dataset.chatId) : _selectedIds.delete(o.dataset.chatId);
+            setChatSelection(o, st);
           }
         });
       } else {
-        cb.checked ? _selectedIds.add(currentChatId) : _selectedIds.delete(currentChatId);
+        setChatSelection(cb, cb.checked);
       }
-      for (const control of controls) control.checked = _selectedIds.has(control.dataset.chatId);
+      for (const control of controls) control.checked = selectedChats.has(control.dataset.chatId);
       _lastCb = cb;
       _renderActionBar(currentNav);
     });
@@ -1729,7 +1737,7 @@ function injectCheckboxes() {
       delete link.dataset.cgptId;
     }
   }
-  if (_selectedIds.size) _renderActionBar(nav);
+  if (selectedChats.size) _renderActionBar(nav);
 }
 
 // ---------------------------------------------------------------------------
@@ -1749,7 +1757,7 @@ function selectionButton(label, icon, action, style = '') {
 
 function _renderActionBar(nav = findHistorySidebar()) {
   let bar = document.getElementById('cgpt-action-bar');
-  if (!_selectedIds.size) { bar?.remove(); return; }
+  if (!selectedChats.size) { bar?.remove(); return; }
   const host = document.fullscreenElement || document.body;
   if (!bar) {
     bar = document.createElement('section');
@@ -1766,7 +1774,7 @@ function _renderActionBar(nav = findHistorySidebar()) {
 
     const actions = document.createElement('div');
     actions.className = 'cgpt-selection-actions';
-    const exportButton = selectionButton('Export', 'download', () => _showExportModal([..._selectedIds]), 'cgpt-is-primary');
+    const exportButton = selectionButton('Export', 'download', () => _showExportModal([...selectedChats.keys()]), 'cgpt-is-primary');
     exportButton.id = 'cgpt-exp-btn';
     actions.append(exportButton, selectionButton('Archive', 'archive', () => _bulkAction('archive')),
       selectionButton('Delete', 'trash', () => _bulkAction('delete'), 'cgpt-is-danger'));
@@ -1784,7 +1792,7 @@ function _renderActionBar(nav = findHistorySidebar()) {
     bar.style.setProperty('--cgpt-selection-width', `${right - left}px`);
   }
   const count = bar.querySelector('#cgpt-count');
-  const label = `${_selectedIds.size} selected`;
+  const label = `${selectedChats.size} selected`;
   if (!_bulkRunning && count.textContent !== label) count.textContent = label;
   for (const button of bar.querySelectorAll('button')) button.disabled = _bulkRunning;
 
@@ -1798,14 +1806,14 @@ function _selectAll() {
   nav?.querySelectorAll('.cgpt-cb').forEach(cb => {
     if (!_visibleControl(cb)) return;
     cb.checked = true;
-    _selectedIds.add(cb.dataset.chatId);
+    setChatSelection(cb, true);
   });
   _renderActionBar(nav);
 }
 
 function _deselectAll() {
   const returnFocus = document.getElementById('cgpt-action-bar')?.contains(document.activeElement) ? _lastCb : null;
-  _selectedIds.clear();
+  selectedChats.clear();
   _lastCb = null;
   document.querySelectorAll('.cgpt-cb').forEach(cb => {
     cb.checked = false;
@@ -1966,10 +1974,10 @@ async function _applyNativeAction(link, id, action) {
 }
 
 async function _bulkAction(action) {
-  if (!_selectedIds.size || !_extCtxOk() || _bulkRunning) return;
+  if (!selectedChats.size || !_extCtxOk() || _bulkRunning) return;
   const trigger = document.activeElement;
   _bulkRunning = true;
-  const ids = [..._selectedIds];
+  const ids = [...selectedChats.keys()];
   _renderActionBar();
   try {
     if (action === 'delete') {
@@ -1989,7 +1997,7 @@ async function _bulkAction(action) {
       const link = _findChatLink(id);
       if (!link || !_findChatActions(link)) { unavailable++; continue; }
       if (!await _applyNativeAction(link, id, action)) break;
-      _selectedIds.delete(id);
+      selectedChats.delete(id);
       done++;
     }
     if (done < ids.length) {
@@ -2335,9 +2343,9 @@ function _showExportModal(ids) {
   if (!ids.length || document.getElementById('cgpt-export-sheet')) return;
   const focus = document.activeElement;
   const previousFocus = focus?.closest('#cgpt-ctx-popover') ? document.getElementById('cgpt-activity-button') : focus;
-  // Keep the selected routes even if a virtualized sidebar recycles its rows.
-  const paths = new Map(sidebarChatLinks(findHistorySidebar()).map(link => [conversationId(link.pathname), link.pathname]));
-  const selected = ids.map(id => ({ id, path: paths.get(id) }));
+  const selected = ids.map(id => ({
+    id, path: id === _chatIdFromPath() ? location.pathname : selectedChats.get(id),
+  }));
   const dialog = document.createElement('dialog');
   dialog.id = 'cgpt-export-sheet';
   dialog.className = 'cgpt-surface cgpt-glass cgpt-dialog';
@@ -2600,7 +2608,7 @@ function _apply(key) {
         delete link.dataset.cgptId;
       });
       document.getElementById('cgpt-action-bar')?.remove();
-      _selectedIds.clear(); _lastCb = null;
+      selectedChats.clear(); _lastCb = null;
       break;
     case 'compactSidebar':
       if (_s.compactSidebar) setupCompactSidebar(); else _clearCompactSidebar();

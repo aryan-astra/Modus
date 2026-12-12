@@ -257,3 +257,15 @@ it('treats a replacement usage object as a new report', () => {
   assert.equal(facts.output, null);
   assert.equal(facts.model, 'a');
 });
+
+it('reports visible text counts without exposing history text or counting hidden turns', () => {
+  const text = { content_type: 'text', parts: ['private text'] };
+  const result = conversation({ current_node: 'end', messages: [
+    { id: 'u', author: { role: 'user' }, content: text },
+    { id: 'hidden', ...assistant('private', null, { is_visually_hidden_from_conversation: true }), content: text },
+    { id: 'work', ...assistant('work'), content: { content_type: 'thoughts', parts: ['ignored'] } },
+    { id: 'end', ...assistant('actual'), content: text },
+  ] });
+  assert.deepEqual(result.textTurns, { user: 1, assistant: 1 });
+  assert.doesNotMatch(JSON.stringify(result), /private text|ignored/);
+});

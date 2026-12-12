@@ -155,3 +155,31 @@ it('reports an explicit reply finish from history or a stream patch', () => {
   read({ conversation_id: 'chat-a', message: { id: 'r', ...assistant('known-model') } });
   assert.equal(read({ p: '/message/metadata/finish_details', o: 'add', v: { type: 'stop' } }).facts.finish, 'Completed');
 });
+
+it('withdraws removed stream facts without dropping independent values', () => {
+  const read = createTurnReader();
+  const first = read({ conversation_id: 'chat-a', message: {
+    id: 'r', ...assistant('a', { input_tokens: 91, output_tokens: 0 }, {
+      context_window: 100, finish_details: { type: 'stop' },
+    }),
+  } });
+  const remove = key => read({ p: '/message/metadata/' + key, o: 'remove' }).facts;
+  const next = remove('usage/input_tokens');
+  assert.equal(next.used, null);
+  assert.equal(next.output, 0);
+  assert.equal(next.total, 100);
+  assert.equal(remove('usage').output, null);
+  assert.equal(remove('finish_details').finish, undefined);
+  assert.equal(remove('model_slug').model, null);
+  assert.equal(remove('context_window').total, null);
+  assert.equal(first.facts.used, 91);
+});
+
+it('treats a replacement usage object as a new report', () => {
+  const read = createTurnReader();
+  read({ message: { id: 'r', ...assistant('a', { input_tokens: 20, output_tokens: 5 }) } });
+  const { facts } = read({ p: '/message/metadata/usage', o: 'replace', v: { input_tokens: 0 } });
+  assert.equal(facts.used, 0);
+  assert.equal(facts.output, null);
+  assert.equal(facts.model, 'a');
+});

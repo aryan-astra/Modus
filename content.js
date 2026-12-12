@@ -127,15 +127,19 @@ function observedFinish(details) {
   return typeof type === 'string' && Object.hasOwn(finishLabels, type) ? finishLabels[type] : null;
 }
 
+const inputKeys = ['prompt_tokens', 'input_tokens', 'context_tokens'];
+const outputKeys = ['completion_tokens', 'output_tokens'];
+const modelKeys = ['resolved_model_slug', 'model_slug'];
+
 function responseFacts(message) {
   const metadata = message?.metadata;
   const usage = metadata?.usage ?? message?.usage;
   const finish = observedFinish(metadata?.finish_details);
   return {
-    model: firstText(metadata, ['resolved_model_slug', 'model_slug']) || firstText(message, ['model_slug']),
+    model: firstText(metadata, modelKeys) || firstText(message, ['model_slug']),
     ...(finish && { finish }),
-    used: firstCount(usage, ['prompt_tokens', 'input_tokens', 'context_tokens']),
-    output: firstCount(usage, ['completion_tokens', 'output_tokens']),
+    used: firstCount(usage, inputKeys),
+    output: firstCount(usage, outputKeys),
     total: contextWindow(metadata) ?? contextWindow(usage),
   };
 }
@@ -304,16 +308,33 @@ function createTurnReader() {
   let finished = false;
   let previous = '';
 
-  function mergeFacts(facts) {
-    for (const [key, field] of Object.entries(facts)) {
-      if (field != null) active.facts[key] = field;
+  // Keep only fields Activity needs. Project both streams and history through
+  // responseFacts so aliases and precedence stay identical after a patch.
+  function patch(key, value, replace = false) {
+    if (!key) {
+      if (replace) active.metadata = {};
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+      for (const [name, field] of Object.entries(value)) {
+        if (name) patch(name, field, replace);
+      }
+      return;
     }
-  }
-
-  function publishActive() {
-    if (!active) return;
-    if (!active.hidden) reply = active.facts;
-    else if (reply === active.facts) reply = null;
+    const meta = active.metadata;
+    if (key === 'usage') {
+      if (replace) meta.usage = {};
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+      for (const [name, field] of Object.entries(value)) patch('usage/' + name, field);
+    } else if (key.startsWith('usage/')) {
+      const name = key.slice(6);
+      if (inputKeys.includes(name) || outputKeys.includes(name) || contextKeys.includes(name)) {
+        (meta.usage ??= {})[name] = countField(value);
+      }
+    } else if (modelKeys.includes(key)) meta[key] = textField(value);
+    else if (contextKeys.includes(key)) meta[key] = countField(value);
+    else if (key === 'is_visually_hidden_from_conversation') meta[key] = value === true;
+    else if (key === 'finish_details' || key === 'finish_details/type') {
+      meta.finish_details = { type: textField(key === 'finish_details' ? value?.type : value) };
+    }
   }
 
   function read(value) {
@@ -323,39 +344,26 @@ function createTurnReader() {
     if (message) {
       const replyId = chatIdentifier(message.id);
       if (isAssistantMessage(message) && replyId) {
-        const facts = active?.facts.replyId === replyId ? active.facts : { replyId, ...responseFacts(null) };
-        active = { facts, hidden: !isAssistantReply(message) };
-        mergeFacts({ ...responseFacts(message), replyAt: messageTime(message.create_time) });
+        if (active?.replyId !== replyId) active = { replyId, metadata: {} };
+        const at = messageTime(message.create_time);
+        if (at) active.replyAt = at;
+        if (message.model_slug) patch('model_slug', message.model_slug);
+        if (message.usage) patch('usage', message.usage);
+        patch('', message.metadata);
       } else active = null;
     }
 
     if (active && typeof value.p === 'string') {
       const field = value.p.match(/^\/message\/metadata(?:\/(.+))?$/);
-      if (field) {
-        const key = field[1];
-        const update = ['add', 'replace', 'append'].includes(value.o);
-        if (key === 'is_visually_hidden_from_conversation') {
-          if (value.o === 'remove') active.hidden = false;
-          else if (update) active.hidden = value.v === true;
-        }
-        if (!key && update) {
-          mergeFacts(responseFacts({ metadata: value.v }));
-          if (typeof value.v?.is_visually_hidden_from_conversation === 'boolean') active.hidden = value.v.is_visually_hidden_from_conversation;
-        }
-        if (update && ['resolved_model_slug', 'model_slug'].includes(key)) mergeFacts({ model: textField(value.v) });
-        if (update && key === 'usage') mergeFacts(responseFacts({ usage: value.v }));
-        if (update && key === 'finish_details') mergeFacts({ finish: observedFinish(value.v) });
-        if (update && key === 'finish_details/type') mergeFacts({ finish: observedFinish({ type: value.v }) });
-        if (update && /^usage\/(?:prompt|input|context)_tokens$/.test(key)) mergeFacts({ used: countField(value.v) });
-        if (update && /^usage\/(?:completion|output)_tokens$/.test(key)) mergeFacts({ output: countField(value.v) });
-        if (update && contextKeys.includes(key)) mergeFacts({ total: countField(value.v) || null });
+      if (field && ['add', 'replace', 'append', 'remove'].includes(value.o)) {
+        patch(field[1], value.o === 'remove' ? null : value.v, value.o !== 'append');
       }
     }
 
-    if (value.type === 'server_ste_metadata' && active?.facts.replyId === chatIdentifier(value.metadata?.message_id)) {
-      const facts = responseFacts({ metadata: value.metadata });
-      if (active.facts.model) facts.model = null;
-      mergeFacts(facts);
+    if (active && value.type === 'server_ste_metadata' && active.replyId === chatIdentifier(value.metadata?.message_id)) {
+      const { model_slug, resolved_model_slug, ...rest } = value.metadata;
+      if (!responseFacts(active).model) patch('', { model_slug, resolved_model_slug });
+      patch('', rest);
     }
     if (value.type === 'conversation_detail_metadata') {
       requested = textField(value.default_model_slug) ?? requested;
@@ -363,7 +371,8 @@ function createTurnReader() {
     }
     if (value.type === 'message_stream_complete') finished = true;
 
-    publishActive();
+    if (active && !active.metadata.is_visually_hidden_from_conversation) reply = active;
+    else if (reply === active) reply = null;
     if (Array.isArray(value.v) && (value.o === 'patch' || !value.p)) value.v.forEach(read);
     else if (value.v && !value.p) read(value.v);
   }
@@ -373,12 +382,18 @@ function createTurnReader() {
     if (typeof value?.p === 'string' && value.p.startsWith('/message/content/') &&
         !value.message && !value.conversation_id && !value.type && previous) return null;
     read(value);
-    const facts = reply || requested || limits ? { ...reply, ...(requested && { requested }), ...(limits && { limits }) } : null;
+    const facts = reply || requested || limits ? {} : null;
+    if (reply) {
+      Object.assign(facts, { replyId: reply.replyId }, responseFacts(reply));
+      if (reply.replyAt) facts.replyAt = reply.replyAt;
+    }
+    if (requested) facts.requested = requested;
+    if (limits) facts.limits = limits;
     const result = { id, facts, ...(finished && { finished }) };
     const serialized = JSON.stringify(result);
     if (serialized === previous) return null;
     previous = serialized;
-    return JSON.parse(serialized);
+    return result;
   };
 }
 
@@ -810,9 +825,9 @@ function observedConversation(id) {
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
   const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
-  const detail = sameReply || newerDetail ? history.data : null;
-  const data = { requested: reply?.requested ?? detail?.requested };
-  for (const field of ['model', 'used', 'output', 'total', 'files', 'finish']) {
+  const detail = newerDetail || (sameReply && history.request > turn.request) ? history.data : null;
+  const data = { requested: reply?.requested ?? detail?.requested, files: sameReply ? history.data.files : detail?.files };
+  for (const field of ['model', 'used', 'output', 'total', 'finish']) {
     data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {

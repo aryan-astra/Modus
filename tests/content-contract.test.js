@@ -607,3 +607,21 @@ it('groups reported seconds, milliseconds and ISO timestamps by local calendar d
   await waitFor(() => headings().length);
   assert.deepEqual(headings(), ['Today', 'Yesterday', 'Last 7 days', 'Last 30 days', 'Older']);
 });
+
+it('does not restore withdrawn usage from an earlier history response for the same reply', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  window.eval(content);
+  const badge = await waitFor(() => window.document.getElementById('cgpt-activity-button'));
+  badge.click();
+  const panel = window.document.getElementById('cgpt-ctx-popover');
+  const observe = (kind, request, used) => window.postMessage({
+    source: 'cgpt-modus-net', kind, phase: 'end', request, revision: request, id: 'test-chat',
+    at: Date.now(), data: { replyId: 'r', model: 'current', used, total: 100 }
+  }, window.location.origin);
+  observe('conversation', 1, 95);
+  await waitFor(() => panel.textContent.includes('95 input'));
+  observe('turn', 2, null);
+  await waitFor(() => panel.textContent.includes('Input tokens not reported'));
+  assert.doesNotMatch(panel.textContent, /95 input/);
+});

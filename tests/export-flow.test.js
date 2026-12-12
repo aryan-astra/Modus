@@ -154,3 +154,15 @@ it('requires explicit confirmation before using a saved copy after a failed live
   assert.equal(chat.source, 'Saved transcript');
   assert.equal(chat.messages[0].text, 'OLD');
 });
+
+it('keeps the original project link if the selected row is recycled before export', async t => {
+  const { window, select, created, downloaded } = await exportPage(t);
+  const doc = window.document;
+  doc.querySelector('.cgpt-cb[data-chat-id="other"]').click();
+  doc.querySelector('a[href$="/other"]').href = '/c/new';
+  await until(() => doc.querySelector('.cgpt-cb[data-chat-id="new"]'));
+  select();
+  await until(() => downloaded.length);
+  assert.deepEqual(created, [origin + '/g/g-one/c/other']);
+  assert.equal(JSON.parse(await downloaded[0].text()).conversations[0].chatId, 'other');
+});

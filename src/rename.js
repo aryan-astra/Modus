@@ -117,28 +117,8 @@ async function submitNativeRename({ title, id }, value) {
   const onChat = () => conversationId(location.pathname) === id;
   const active = () => trigger?.isConnected && onChat();
   if (!active() || document.querySelector(nativeTitleField)) return false;
-  const ownMenu = () => {
-    const linked = document.getElementById(trigger.getAttribute('aria-controls') || '');
-    return linked || [...document.querySelectorAll('[role="menu"]')].find(node =>
-      trigger.id && node.getAttribute('aria-labelledby') === trigger.id);
-  };
-  const option = () => {
-    const menu = ownMenu();
-    return menu && _nativeControl(menu, '[role="menuitem"], button', 'rename');
-  };
-  if (trigger.getAttribute('aria-expanded') !== 'true') {
-    trigger.click();
-    if (!option() && trigger.getAttribute('aria-expanded') !== 'true') {
-      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-    }
-  }
-  const rename = await _waitForControl(() => active() && option());
-  if (!rename || !active()) {
-    if (active() && ownMenu()) {
-      ownMenu().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    }
-    return false;
-  }
+  const rename = await _openChatMenu(trigger, 'rename');
+  if (!rename || !active()) return false;
 
   rename.click();
   const field = await _waitForControl(() => onChat() && document.querySelector(nativeTitleField));

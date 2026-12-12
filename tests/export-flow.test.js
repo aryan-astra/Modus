@@ -25,7 +25,7 @@ async function until(find) {
   assert.fail('Export did not reach the expected state');
 }
 
-async function exportPage(t, { unavailable = false } = {}) {
+async function exportPage(t, { unavailable = false, delayed = false } = {}) {
   const created = [], closed = [], downloaded = [], writes = [], logReads = [];
   const pages = new Map();
   const saved = { chatId: 'other', capturedAt: Date.now(), messages: [{ role: 'user', text: 'OLD' }] };
@@ -79,7 +79,7 @@ async function exportPage(t, { unavailable = false } = {}) {
           at: Date.now(), request: 1, revision: 1, data },
       }));
       report('models', { defaultModel: 'account-default', entries: [{ slug: 'actual', title: 'Reported' }] });
-      if (message.id === 'other') report('conversation', { model: 'actual', replyId: 'answer' });
+      if (message.id === 'other') report('conversation', { model: 'actual', replyId: 'answer', textTurns: { user: 1, assistant: 1 } });
       const result = new Promise(resolve => helper.chrome.runtime.onMessage.fire(message, { id: 'modus' }, resolve));
       if (helper.document.querySelector('[data-message-role]')) return result;
       await delay(50);
@@ -87,6 +87,11 @@ async function exportPage(t, { unavailable = false } = {}) {
         const main = helper.document.querySelector('main');
         main.innerHTML =
           `<div data-message-role="user">Fresh ${message.id}</div><div data-message-role="assistant">Answer</div>`;
+        if (delayed) {
+          const answer = main.querySelector('[data-message-role="assistant"]');
+          answer.textContent = '';
+          helper.setTimeout(() => { answer.textContent = 'Late reply'; }, 2600);
+        }
         const composer = main.appendChild(helper.document.createElement('footer'));
         helper.setInterval(() => { composer.textContent = String(Date.now()); }, 120);
       }
@@ -171,4 +176,12 @@ it('keeps the original project link if the selected row is recycled before expor
   await until(() => downloaded.length);
   assert.deepEqual(created, [origin + '/g/g-one/c/other']);
   assert.equal(JSON.parse(await downloaded[0].text()).conversations[0].chatId, 'other');
+});
+
+it('waits for the reported assistant text even after the prompts have settled', async t => {
+  const { select, downloaded } = await exportPage(t, { delayed: true });
+  select('other');
+  await until(() => downloaded.length);
+  const [chat] = JSON.parse(await downloaded[0].text()).conversations;
+  assert.deepEqual(chat.messages.map(m => m.text), ['Fresh other', 'Late reply']);
 });

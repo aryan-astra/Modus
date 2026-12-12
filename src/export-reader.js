@@ -5,7 +5,14 @@ import { getInspectorSnapshot } from './inspector.js';
 // Inactive tabs may never paint a badge. Use the same chat-scoped facts
 // as Activity even when the user has hidden all Activity controls.
 export function readTranscript() {
-  return extractFromDOM(document, getInspectorSnapshot().model);
+  const { model, textTurns } = getInspectorSnapshot();
+  const chat = extractFromDOM(document, model);
+  if (!chat?.messages.length) return null;
+  // ChatGPT can mount every prompt before rendering any response bodies.
+  const replies = chat.messages.filter(message => message.role === 'assistant').length;
+  if (replies < textTurns?.assistant || chat.messages.length - replies < textTurns?.user) return null;
+  if (model && !replies && !textTurns) return null;
+  return chat;
 }
 
 // The worker creates one inactive tab per requested chat. Only extension

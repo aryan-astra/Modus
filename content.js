@@ -185,10 +185,17 @@ function summarizeConversation(data, messages, complete) {
   let reportsAttachments = false;
   let reply = null;
   let foundUser = false;
+  const textTurns = { user: 0, assistant: 0 };
   for (const message of messages) {
     // History is newest first. Older turns still count for attachments,
     // but their assistant replies cannot answer the newest visible prompt.
-    if (message?.author?.role === 'user' && message.metadata?.is_visually_hidden_from_conversation !== true) foundUser = true;
+    const user = message?.author?.role === 'user' && message.metadata?.is_visually_hidden_from_conversation !== true;
+    if (user) foundUser = true;
+    // Keep role counts for export readiness. No message text leaves this projection.
+    if ((user || isAssistantReply(message)) && ['text', 'multimodal_text'].includes(message.content?.content_type) &&
+        Array.isArray(message.content.parts) && message.content.parts.some(part => typeof part === 'string' && /\S/.test(part))) {
+      textTurns[message.author.role]++;
+    }
     if (!reply && !foundUser && isAssistantReply(message)) {
       reply = { ...responseFacts(message), replyId: chatIdentifier(message.id), replyAt: messageTime(message.create_time) };
     }
@@ -203,7 +210,7 @@ function summarizeConversation(data, messages, complete) {
     }
   }
   return {
-    ...reply,
+    ...reply, textTurns,
     requested: firstText(data, ['default_model_slug', 'model_slug']),
     total: reply?.total ?? contextWindow(data),
     files: complete && reportsAttachments ? count : null,
@@ -749,7 +756,14 @@ function printHtml(html, w = window.open('', '_blank', 'width=940,height=720')) 
 // Inactive tabs may never paint a badge. Use the same chat-scoped facts
 // as Activity even when the user has hidden all Activity controls.
 function readTranscript() {
-  return extractFromDOM(document, getInspectorSnapshot().model);
+  const { model, textTurns } = getInspectorSnapshot();
+  const chat = extractFromDOM(document, model);
+  if (!chat?.messages.length) return null;
+  // ChatGPT can mount every prompt before rendering any response bodies.
+  const replies = chat.messages.filter(message => message.role === 'assistant').length;
+  if (replies < textTurns?.assistant || chat.messages.length - replies < textTurns?.user) return null;
+  if (model && !replies && !textTurns) return null;
+  return chat;
 }
 
 // The worker creates one inactive tab per requested chat. Only extension
@@ -978,6 +992,7 @@ function getInspectorSnapshot() {
   }
   return {
     ...buildContextSnapshot(result),
+    textTurns: chat.data?.textTurns,
     status: chat.status ?? 'waiting',
     warningKey: chat.warningKey,
     limitsAt: liveLimits?.at,

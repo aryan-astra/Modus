@@ -137,6 +137,7 @@ export function getInspectorSnapshot() {
   }
   return {
     ...buildContextSnapshot(result),
+    textTurns: chat.data?.textTurns,
     status: chat.status ?? 'waiting',
     warningKey: chat.warningKey,
     limitsAt: liveLimits?.at,

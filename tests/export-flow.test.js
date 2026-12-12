@@ -185,3 +185,40 @@ it('waits for the reported assistant text even after the prompts have settled', 
   const [chat] = JSON.parse(await downloaded[0].text()).conversations;
   assert.deepEqual(chat.messages.map(m => m.text), ['Fresh other', 'Late reply']);
 });
+
+it('retries only a timed-out chat once without restarting finished chats', async t => {
+  const { window, select, created, downloaded } = await exportPage(t);
+  const connect = window.chrome.runtime.connect;
+  let attempts = 0;
+  window.chrome.runtime.connect = options => {
+    const port = connect(options);
+    const send = port.postMessage;
+    port.postMessage = message => {
+      if (message.id === 'third' && ++attempts === 1) port.onMessage.fire({ error: 'timeout' });
+      else send(message);
+    };
+    return port;
+  };
+  const sheet = select('other', 'third');
+  await until(() => sheet.textContent.includes('Retrying chat 2 of 2'));
+  await until(() => downloaded.length);
+  assert.equal(attempts, 2);
+  assert.deepEqual(created, [origin + '/g/g-one/c/other', origin + '/c/third']);
+  assert.equal(JSON.parse(await downloaded[0].text()).conversations.length, 2);
+});
+
+it('stops after a repeat timeout without silently using a backup or downloading a partial file', async t => {
+  const { window, select, downloaded } = await exportPage(t);
+  const connect = window.chrome.runtime.connect;
+  let attempts = 0;
+  window.chrome.runtime.connect = options => {
+    const port = connect(options);
+    port.postMessage = () => { attempts++; port.onMessage.fire({ error: 'timeout' }); };
+    return port;
+  };
+  const sheet = select('other');
+  await until(() => sheet.querySelector('.cgpt-export-error'));
+  assert.equal(attempts, 2);
+  assert.equal(downloaded.length, 0);
+  assert.match(sheet.textContent, /did not finish loading/);
+});

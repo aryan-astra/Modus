@@ -804,7 +804,18 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   return false;
 });
 
-function loadExportChat(id, path, signal) {
+async function loadExportChat(id, path, signal, retrying) {
+  try {
+    return await requestExportTab(id, path, signal);
+  } catch (error) {
+    if (error.name !== 'TimeoutError' || signal.aborted) throw error;
+    // Chrome can stall a background navigation. Retry only that page, once.
+    retrying();
+    return requestExportTab(id, path, signal);
+  }
+}
+
+function requestExportTab(id, path, signal) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const port = chrome.runtime.connect({ name: 'modus-export' });
@@ -821,7 +832,7 @@ function loadExportChat(id, path, signal) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
-      else if (chat?.error === 'timeout') reject(new Error('ChatGPT took too long to load. Retry when the connection improves.'));
+      else if (chat?.error === 'timeout') reject(new DOMException('ChatGPT did not finish loading the messages. Try again later.', 'TimeoutError'));
       else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));
@@ -2470,7 +2481,9 @@ async function _runExport(format, selected, progress, printWindow, signal, backu
     if (!convo?.messages.length) {
       try {
         if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
-        convo = await loadExportChat(id, path, signal);
+        convo = await loadExportChat(id, path, signal, () => {
+          progress.textContent = `Retrying ${step}\u2026`;
+        });
       } catch (error) {
         signal.throwIfAborted();
         const saved = await exportLog(id).catch(() => null);

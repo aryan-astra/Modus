@@ -4,7 +4,7 @@
 // src/context-data.js
 const textField = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
 const countField = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
-const contextKeys = ['context_window_tokens', 'context_window', 'context_length', 'max_context_tokens', 'input_token_limit', 'prompt_token_limit'];
+const contextKeys = ['context_window_tokens', 'context_window', 'context_length', 'max_context_tokens', 'max_context_length', 'context_window_size', 'input_token_limit', 'prompt_token_limit'];
 const firstCount = (object, keys) => keys.map(key => countField(object?.[key])).find(value => value !== null) ?? null;
 const firstText = (object, keys) => keys.map(key => textField(object?.[key])).find(Boolean) ?? null;
 const contextWindow = value => firstCount(value, contextKeys) || null;
@@ -30,9 +30,9 @@ function observedEndpoint(input, method, origin) {
   let url;
   try { url = new URL(input, origin); } catch { return null; }
   if (url.origin !== origin) return null;
-  const path = url.pathname.replace(/^\/backend-(?:api|anon)(?=\/)/, '').replace(/\/$/, '');
   if (!/^\/backend-(?:api|anon)\//.test(url.pathname)) return null;
-  if (/^\/(?:auth|sentinel|sessions?)(?:\/|$)|(?:^|[\/_-])(?:sync[-_]token|resume[-_]token)(?:\/|$)/i.test(path)) return null;
+  const path = url.pathname.replace(/^\/backend-(?:api|anon)(?:\/v\d+(?=\/))?/, '').replace(/\/$/, '');
+  if (/(?:^|[\/_-])(?:auth|sentinel|sessions?|tokens?)(?:[\/_-]|$)/i.test(path)) return null;
   if (method === 'POST' && /^\/(?:f\/)?conversation$/.test(path)) return { kind: 'turn' };
   if (path === '/conversation/init' && ['GET', 'POST'].includes(method)) return { kind: 'init' };
   if (method === 'GET') {
@@ -45,7 +45,10 @@ function observedEndpoint(input, method, origin) {
     const id = chatIdentifier(path.match(/^\/conversations?\/([^/]+)$/)?.[1]);
     if (id && !['init', 'prepare'].includes(id)) return { kind: 'conversation', id };
   }
-  return { kind: 'unclassified' };
+  // Shape matching is limited to plausible Activity routes. Leave other
+  // response bodies alone, even when they happen to be same-origin JSON.
+  return /(?:^|[\/_-])(?:conversations?|chats?|threads?|messages?|replies|responses?|models?|accounts?|limits?|quotas?)(?:[\/_-]|$)/i.test(path)
+    ? { kind: 'unclassified' } : null;
 }
 
 function isAssistantMessage(message) {
@@ -66,8 +69,7 @@ const finishLabels = {
   tool_calls: 'Tool calls',
 };
 
-function observedFinish(details) {
-  const type = details?.type;
+function observedFinish(type) {
   return typeof type === 'string' && Object.hasOwn(finishLabels, type) ? finishLabels[type] : null;
 }
 
@@ -77,10 +79,10 @@ const modelKeys = ['resolved_model_slug', 'model_slug'];
 
 function responseFacts(message) {
   const metadata = message?.metadata;
-  const usage = metadata?.usage ?? message?.usage;
-  const finish = observedFinish(metadata?.finish_details);
+  const usage = metadata?.usage ?? metadata?.token_usage ?? message?.usage ?? message?.token_usage;
+  const finish = observedFinish(metadata?.finish_details?.type ?? metadata?.finish_reason ?? message?.finish_reason);
   return {
-    model: firstText(metadata, modelKeys) || firstText(message, ['model_slug']),
+    model: firstText(metadata, modelKeys) || firstText(message, modelKeys),
     ...(finish && { finish }),
     used: firstCount(usage, inputKeys),
     output: firstCount(usage, outputKeys),
@@ -117,8 +119,12 @@ function summarizeConversation(data, messages, complete) {
   let count = 0;
   let reportsAttachments = false;
   let reply = null;
+  let foundUser = false;
   for (const message of messages) {
-    if (!reply && isAssistantReply(message)) {
+    // History is newest first. Older turns still count for attachments,
+    // but their assistant replies cannot answer the newest visible prompt.
+    if (message?.author?.role === 'user' && message.metadata?.is_visually_hidden_from_conversation !== true) foundUser = true;
+    if (!reply && !foundUser && isAssistantReply(message)) {
       reply = { ...responseFacts(message), replyId: chatIdentifier(message.id), replyAt: messageTime(message.create_time) };
     }
     if (Array.isArray(message?.metadata?.attachments)) {
@@ -150,19 +156,21 @@ function messageTime(value) {
 // same metadata fields used for known endpoints.
 function identifyResponse(endpoint, value) {
   if (!value || typeof value !== 'object') return null;
-  const data = value.data && typeof value.data === 'object' ? value.data : value;
-  const id = chatIdentifier(data.conversation_id);
-  if (id && data.current_node && (Array.isArray(data.messages) || data.mapping)) {
+  const data = value.data && typeof value.data === 'object' && !Array.isArray(value.data) ? value.data : value;
+  const history = data.conversation?.current_node ? data.conversation : data;
+  const id = chatIdentifier(history.conversation_id ?? history.id ?? endpoint.id);
+  if (history.current_node && (Array.isArray(history.messages) || history.mapping)) {
     if (endpoint.id && endpoint.id !== id) return null;
-    return { endpoint: { kind: 'conversation', id }, data };
+    if (id) return { endpoint: { kind: 'conversation', id }, data: history };
   }
-  if (endpoint.kind !== 'unclassified') return { endpoint, data: value };
+  if (endpoint.kind !== 'unclassified') return { endpoint, data };
   if (typeof data.default_model_slug === 'string' && Array.isArray(data.models) &&
       data.models.some(model => typeof model?.slug === 'string')) return { endpoint: { kind: 'models' }, data };
   if (Array.isArray(data.limits_progress) && (Array.isArray(data.blocked_features) || data.file_attachment_limits)) {
     return { endpoint: { kind: 'init' }, data };
   }
-  if (data.accounts?.default?.account || (Array.isArray(data.account_ordering) && data.accounts)) {
+  if (data.accounts?.default?.account || (Array.isArray(data.account_ordering) && data.accounts) ||
+      (data.account && data.account_user && data.features)) {
     return { endpoint: { kind: 'account' }, data };
   }
   return null;
@@ -214,7 +222,8 @@ function projectResponse(endpoint, data) {
       };
     case 'account': {
       const key = data.account_ordering?.[0];
-      const account = data.accounts?.default?.account ?? (typeof key === 'string' && Object.hasOwn(data.accounts ?? {}, key) ? data.accounts[key]?.account : null);
+      const account = data.account ?? data.accounts?.default?.account ??
+        (typeof key === 'string' && Object.hasOwn(data.accounts ?? {}, key) ? data.accounts[key]?.account : null);
       const plan = firstText(account, ['plan_display_name', 'plan_type']);
       return plan ? { plan } : null;
     }
@@ -264,6 +273,7 @@ function createTurnReader() {
       return;
     }
     const meta = active.metadata;
+    if (key === 'token_usage' || key.startsWith('token_usage/')) key = key.replace('token_usage', 'usage');
     if (key === 'usage') {
       if (replace) meta.usage = {};
       if (!value || typeof value !== 'object' || Array.isArray(value)) return;
@@ -276,37 +286,47 @@ function createTurnReader() {
     } else if (modelKeys.includes(key)) meta[key] = textField(value);
     else if (contextKeys.includes(key)) meta[key] = countField(value);
     else if (key === 'is_visually_hidden_from_conversation') meta[key] = value === true;
+    else if (key === 'finish_reason') meta.finish_reason = textField(value);
     else if (key === 'finish_details' || key === 'finish_details/type') {
       meta.finish_details = { type: textField(key === 'finish_details' ? value?.type : value) };
     }
   }
 
-  function read(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    id = chatIdentifier(value.conversation_id) || id;
-    const message = value.message;
+  function read(value, depth = 0) {
+    if (depth > 4 || !value || typeof value !== 'object' || Array.isArray(value)) return;
+    if (value.conversation_id != null) {
+      const incoming = chatIdentifier(value.conversation_id);
+      if (!incoming || id && incoming !== id) return;
+      id = incoming;
+    }
+    const operation = ['add', 'replace', 'append', 'remove'].includes(value.o);
+    const change = value.o === 'remove' ? null : value.v;
+    const wholeMessage = operation && value.p === '/message';
+    const message = wholeMessage ? change : value.message;
+    if (wholeMessage || message?.author?.role === 'user') reply = null;
+    if (wholeMessage) active = null;
     if (message) {
       const replyId = chatIdentifier(message.id);
       if (isAssistantMessage(message) && replyId) {
         if (active?.replyId !== replyId) active = { replyId, metadata: {} };
         const at = messageTime(message.create_time);
         if (at) active.replyAt = at;
-        if (message.model_slug) patch('model_slug', message.model_slug);
-        if (message.usage) patch('usage', message.usage);
+        for (const key of [...modelKeys, 'usage', 'token_usage', 'finish_reason']) {
+          if (message[key] != null) patch(key, message[key]);
+        }
         patch('', message.metadata);
       } else active = null;
     }
 
-    if (active && typeof value.p === 'string') {
-      const field = value.p.match(/^\/message\/metadata(?:\/(.+))?$/);
-      if (field && ['add', 'replace', 'append', 'remove'].includes(value.o)) {
-        patch(field[1], value.o === 'remove' ? null : value.v, value.o !== 'append');
-      }
+    if (active && operation && typeof value.p === 'string') {
+      const field = value.p.match(/^\/message\/(?:metadata(?:\/|$))?(.*)$/);
+      if (field && value.p !== '/message/') patch(field[1], change, value.o !== 'append');
     }
 
     if (active && value.type === 'server_ste_metadata' && active.replyId === chatIdentifier(value.metadata?.message_id)) {
       const { model_slug, resolved_model_slug, ...rest } = value.metadata;
-      if (!responseFacts(active).model) patch('', { model_slug, resolved_model_slug });
+      if (resolved_model_slug) patch('resolved_model_slug', resolved_model_slug);
+      if (!responseFacts(active).model) patch('model_slug', model_slug);
       patch('', rest);
     }
     if (value.type === 'conversation_detail_metadata') {
@@ -317,8 +337,10 @@ function createTurnReader() {
 
     if (active && !active.metadata.is_visually_hidden_from_conversation) reply = active;
     else if (reply === active) reply = null;
-    if (Array.isArray(value.v) && (value.o === 'patch' || !value.p)) value.v.forEach(read);
-    else if (value.v && !value.p) read(value.v);
+    if (Array.isArray(value.v) && (value.o === 'patch' || !value.p)) {
+      for (const delta of value.v) read(delta, depth + 1);
+    } else if (!value.p && value.v) read(value.v, depth + 1);
+    else if (!value.p && !value.message && value.data) read(value.data, depth + 1);
   }
 
   return value => {
@@ -423,14 +445,12 @@ function observePageTraffic() {
   }
 
   function publishJson(request, json) {
-    const value = json?.data?.message ? json.data : json;
-    if (request.endpoint.kind === 'turn' || request.endpoint.kind === 'unclassified' &&
-        conversationId('/c/' + (value?.conversation_id ?? '')) && value.message?.author?.role === 'assistant') {
-      const turn = createTurnReader()(value);
+    if (request.endpoint.kind === 'turn' || request.endpoint.kind === 'unclassified' && (json?.message || json?.data?.message)) {
+      const turn = createTurnReader()(json);
       if (request.endpoint.kind === 'turn' || turn?.id && turn.facts?.replyId) {
         emit({ ...request, endpoint: { kind: 'turn' } }, 'end', turn?.facts ?? null, turn?.id ?? request.chat);
+        return;
       }
-      return;
     }
     const matched = identifyResponse(request.endpoint, json);
     if (!matched) return;
@@ -470,6 +490,10 @@ function observePageTraffic() {
     }
 
     return {
+      fail() {
+        if (!closed && announced && !current?.finished) emit(turnRequest, 'error', null, current?.id ?? request.chat);
+        closed = true;
+      },
       feed(chunk, done = false) {
         if (closed) return;
         buffer += chunk;
@@ -532,6 +556,10 @@ function observePageTraffic() {
         publisher.feed(decoder.decode(value, { stream: !done }), done);
         if (done) break;
       }
+    } catch {
+      // The stream may already have identified a new saved chat. Retire
+      // that request even when it began on the ID-less new-chat page.
+      publisher.fail();
     } finally {
       reader.cancel().catch(() => {});
     }
@@ -541,11 +569,17 @@ function observePageTraffic() {
     if (request.endpoint?.kind === 'turn') emit(request, 'error', null, request.chat);
   }
 
+  function responseEndpoint(request, url) {
+    if (!request.endpoint || !['GET', 'POST'].includes(request.method)) return null;
+    const actual = observedEndpoint(url, request.method, origin);
+    if (!actual || request.endpoint.id && actual.id !== request.endpoint.id) return null;
+    return request.endpoint.kind === 'turn' && actual.kind === 'unclassified' ? request.endpoint : actual;
+  }
+
   async function observeResponse(response, request) {
     if (sameOrigin(response.url)) recordTraffic(request);
-    if (!request.endpoint) return;
-    const actual = observedEndpoint(response.url, request.method, origin);
-    if (!actual || (request.endpoint.id && actual.id !== request.endpoint.id) || !response.ok) { missedTurn(request); return; }
+    const actual = responseEndpoint(request, response.url);
+    if (!actual || !response.ok) { missedTurn(request); return; }
     const type = response.headers.get('content-type')?.toLowerCase() ?? '';
     const matched = { ...request, endpoint: actual };
     if (type.includes('text/event-stream')) await readEventStream(response, matched);
@@ -597,11 +631,11 @@ function observePageTraffic() {
       const textResponse = () => !this.responseType || this.responseType === 'text';
       const isStream = () => textResponse() && this.getResponseHeader?.('content-type')?.toLowerCase().includes('text/event-stream');
       const matchedResponse = () => {
-        if (!target.endpoint || this.status < 200 || this.status >= 300) return null;
-        const actual = observedEndpoint(this.responseURL, target.method, origin);
-        if (!actual || target.endpoint.id && actual.id !== target.endpoint.id) return null;
-        return { ...request, endpoint: actual };
+        if (this.status < 200 || this.status >= 300) return null;
+        const endpoint = responseEndpoint(target, this.responseURL);
+        return endpoint ? { ...request, endpoint } : null;
       };
+      const fail = () => publisher ? publisher.fail() : missedTurn(request);
       const stream = (matched, done) => {
         publisher ??= createFramePublisher(matched);
         const text = this.responseText;
@@ -620,15 +654,16 @@ function observePageTraffic() {
         try {
           if (sameOrigin(this.responseURL)) recordTraffic(request);
           const matched = matchedResponse();
-          if (!matched) { missedTurn(request); return; }
+          if (!matched) { fail(); return; }
           if (this.responseType === 'json') publishJson(matched, this.response);
           else if (isStream()) stream(matched, true);
           else if (textResponse() && this.getResponseHeader?.('content-type')?.toLowerCase().includes('json')) {
             const body = this.responseText;
             const limit = matched.endpoint.kind === 'unclassified' ? maxUnknownBytes : maxJsonBytes;
             if (body.length <= limit) publishJson(matched, JSON.parse(body));
-          } else missedTurn(request);
-        } catch { missedTurn(request); }
+            else fail();
+          } else fail();
+        } catch { fail(); }
       };
       if (target.endpoint) this.addEventListener('progress', progress);
       this.addEventListener('loadend', finish, { once: true });

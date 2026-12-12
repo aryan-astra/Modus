@@ -9,6 +9,69 @@ const assistant = (model, usage, extra = {}) => ({
 const conversation = (data, id = 'chat-a') => projectResponse({ kind: 'conversation', id }, data);
 
 describe('observed API metadata', () => {
+  it('ignores unrelated traffic and sensitive route segments, including under a version prefix', () => {
+    for (const route of ['billing', 'files/lookup', 'v2/auth/session', 'v2/models/resume_token', 'conversation/sync_token']) {
+      assert.equal(observedEndpoint('/backend-api/' + route, 'GET', origin), null);
+    }
+    assert.deepEqual(observedEndpoint('/backend-anon/v2/conversations/chat-a', 'GET', origin), { kind: 'conversation', id: 'chat-a' });
+    assert.deepEqual(observedEndpoint('/backend-api/v3/chat/replies', 'POST', origin), { kind: 'unclassified' });
+  });
+
+  it('projects wrapped account, catalog and quota reports without trusting unrelated fields', () => {
+    const direct = { account: { plan_type: 'free' }, account_user: { name: 'private' }, features: ['private'] };
+    const optimized = observedEndpoint('/backend-api/accounts/optimized/check', 'GET', origin);
+    assert.deepEqual(optimized, { kind: 'account' });
+    assert.deepEqual(projectResponse(optimized, direct), { plan: 'free' });
+    assert.deepEqual(observedEndpoint('/backend-api/accounts/check/v4-2023-04-27', 'GET', origin), optimized);
+    const extract = (kind, response) => {
+      const match = identifyResponse({ kind }, { data: response });
+      return projectResponse(match.endpoint, match.data);
+    };
+    const accounts = { default: { account: { plan_type: 'free', name: 'private' } } };
+    assert.deepEqual(extract('account', { accounts }), { plan: 'free' });
+    assert.deepEqual(extract('unclassified', direct), { plan: 'free' });
+    const ordered = { team: { account: { plan_display_name: 'Pro' } } };
+    assert.deepEqual(extract('unclassified', { accounts: ordered, account_ordering: ['team'] }), { plan: 'Pro' });
+    assert.equal(extract('init', { limits_progress: [{ feature_name: 'images', remaining: 0 }] }).limits[0].remaining, 0);
+    assert.equal(extract('models', { models: [{ slug: 'model', context_length: 200 }] }).entries[0].total, 200);
+    assert.equal(identifyResponse({ kind: 'unclassified' }, { data: { account: { plan_type: 'pro' } } }), null);
+  });
+
+  it('uses explicit conversation envelopes and never attributes the prior reply to a pending user turn', () => {
+    const messages = [
+      { id: 'r', ...assistant('old', { input_tokens: 500 }) },
+      { id: 'u', author: { role: 'user' }, metadata: { attachments: [] } },
+    ];
+    const body = { conversation_id: 'chat-a', current_node: 'u', messages, page_info: { has_previous_page: false } };
+    const match = identifyResponse({ kind: 'unclassified' }, { data: { conversation: body } });
+    const active = projectResponse(match.endpoint, match.data);
+    assert.equal(active.files, 0);
+    assert.equal(buildContextSnapshot({ conversation: active }).model, null);
+    assert.equal(buildContextSnapshot({ conversation: active }).used, null);
+    assert.equal(identifyResponse({ kind: 'conversation', id: 'chat-b' }, { data: { conversation: body } }), null);
+    const mapping = { r: { message: messages[0] }, u: { message: messages[1], parent: 'r' } };
+    assert.equal(conversation({ current_node: 'u', mapping }).replyId, undefined);
+  });
+
+  it('reads explicit message patches and envelopes and rejects conflicting conversation IDs', () => {
+    const read = createTurnReader();
+    const message = { id: 'r', ...assistant('auto', null, { token_usage: { prompt_tokens: 30 } }) };
+    const initial = read({ data: { conversation_id: 'chat-a', message } });
+    assert.equal(initial.facts.used, 30);
+    assert.equal(read({ conversation_id: 'chat-b', message: { id: 'other', ...assistant('wrong') } }), null);
+    const resolved = read({ type: 'server_ste_metadata', metadata: { message_id: 'r', resolved_model_slug: 'resolved' } });
+    assert.equal(resolved.id, 'chat-a');
+    assert.equal(resolved.facts.model, 'resolved');
+    const second = { id: 'r2', ...assistant('second'), finish_reason: 'length' };
+    assert.deepEqual(read({ p: '/message', o: 'replace', v: second }).facts, {
+      replyId: 'r2', model: 'second', used: null, output: null, total: null, finish: 'Length limit',
+    });
+    assert.equal(read({ p: '/message/usage', o: 'add', v: { output_tokens: 0 } }).facts.output, 0);
+    assert.equal(read({ p: '/message/metadata/token_usage/input_tokens', o: 'add', v: 10 }).facts.used, 10);
+    assert.equal(read({ p: '/message', o: 'remove' }).facts, null);
+    assert.equal(read({ p: '/message/metadata/model_slug', o: 'replace', v: 'late' }), null);
+  });
+
   it('scopes observations to allowed same-origin endpoints and methods', () => {
     assert.deepEqual(observedEndpoint('/backend-api/f/conversation', 'POST', origin), { kind: 'turn' });
     assert.deepEqual(observedEndpoint('/backend-anon/conversation/chat-a?cache=1', 'GET', origin), { kind: 'conversation', id: 'chat-a' });

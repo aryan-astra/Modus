@@ -14,6 +14,7 @@ import { modusIcon } from './ui-icons.js';
 import { conversationId, observedChatKey, temporaryChatKey } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates, forgetTemporaryActivity } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings, settingValue } from './settings.js';
+import { loadExportChat } from './export-reader.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
   extractFromDOM,
@@ -808,6 +809,9 @@ function _showExportModal(ids) {
   if (!ids.length || document.getElementById('cgpt-export-sheet')) return;
   const focus = document.activeElement;
   const previousFocus = focus?.closest('#cgpt-ctx-popover') ? document.getElementById('cgpt-activity-button') : focus;
+  // Keep the selected routes even if a virtualized sidebar recycles its rows.
+  const paths = new Map(sidebarChatLinks(findHistorySidebar()).map(link => [conversationId(link.pathname), link.pathname]));
+  const selected = ids.map(id => ({ id, path: paths.get(id) }));
   const dialog = document.createElement('dialog');
   dialog.id = 'cgpt-export-sheet';
   dialog.className = 'cgpt-surface cgpt-glass cgpt-dialog';
@@ -818,7 +822,7 @@ function _showExportModal(ids) {
         <div class="cgpt-export-emblem">${modusIcon('download')}</div>
         <button class="cgpt-ui-button cgpt-export-close" type="button" aria-label="Close export">${modusIcon('close')}</button>
         <h2 id="cgpt-export-title">${ids.length === 1 ? 'Export chat' : `Export ${ids.length} chats`}</h2>
-        <p>Save a copy of the messages available in this browser.</p>
+        <p>${ids.some(id => id !== _chatIdFromPath()) ? 'Selected chats load one at a time in the background.' : 'Save a copy of the messages loaded in this chat.'}</p>
       </header>
       <fieldset>
         <legend>File format</legend>
@@ -826,6 +830,7 @@ function _showExportModal(ids) {
       </fieldset>
       <footer class="cgpt-export-footer">
         <p role="status" class="cgpt-export-status" hidden></p>
+        <label class="cgpt-use-saved" hidden><input type="checkbox"> Allow saved copies for unavailable chats</label>
         <button class="cgpt-ui-button cgpt-is-primary" type="submit">${modusIcon('download')}<span>Download .md</span></button>
       </footer>
     </form>`;
@@ -836,6 +841,8 @@ function _showExportModal(ids) {
   const state = dialog.querySelector('.cgpt-export-status');
   const submit = dialog.querySelector('[type="submit"]');
   const close = dialog.querySelector('.cgpt-export-close');
+  const backup = dialog.querySelector('.cgpt-use-saved');
+  let controller;
   const submitLabel = submit.querySelector('span');
   let format = exportFormats[0];
   for (const option of exportFormats.filter(item => item.id !== 'ctx' || ids.length === 1)) {
@@ -860,15 +867,16 @@ function _showExportModal(ids) {
   dialog.addEventListener('click', event => {
     if (!submit.disabled && _clickedDialogBackdrop(event)) dialog.close();
   });
-  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
   dialog.addEventListener('close', () => {
+    controller?.abort();
     dialog.remove();
     previousFocus?.focus({ preventScroll: true });
   }, { once: true });
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || !event.isTrusted) return;
+    controller = new AbortController();
     const buttonTitle = submitLabel.textContent;
     let printWindow;
     try {
@@ -876,19 +884,23 @@ function _showExportModal(ids) {
         printWindow = window.open('', '_blank', 'width=940,height=720');
         if (!printWindow) throw new Error('Allow pop-ups to open the print view.');
       }
-      submit.disabled = close.disabled = fields.disabled = true;
+      submit.disabled = fields.disabled = true;
+      close.setAttribute('aria-label', 'Cancel export');
       submitLabel.textContent = 'Preparing export';
       state.hidden = false;
       state.classList.remove('cgpt-export-error');
-      await _runExport(format.id, ids, state, printWindow);
+      await _runExport(format.id, selected, state, printWindow, controller.signal, backup);
       dialog.close();
     } catch (error) {
       printWindow?.close();
+      if (controller.signal.aborted) return;
       state.textContent = error.message;
       state.hidden = false;
       state.classList.add('cgpt-export-error');
     } finally {
-      submit.disabled = close.disabled = fields.disabled = false;
+      controller = null;
+      submit.disabled = fields.disabled = false;
+      close.setAttribute('aria-label', 'Close export');
       submitLabel.textContent = buttonTitle;
     }
   });
@@ -903,19 +915,33 @@ function exportCurrentChat() {
   if (id) _showExportModal([id]);
 }
 
-async function _runExport(format, ids, progress, printWindow) {
+async function _runExport(format, selected, progress, printWindow, signal, backup) {
   if (!_extCtxOk()) throw new Error('Refresh ChatGPT and try again.');
-
   const convos = [];
-  for (const [index, id] of ids.entries()) {
-    if (progress) progress.textContent = `Reading ${index + 1} of ${ids.length}…`;
-    let convo = _chatIdFromPath() === id ? extractFromDOM() : null;
-    if (!convo?.messages.length) convo = await exportLog(id);
-    if (!convo?.messages.length) throw new Error('Open each selected chat to make its transcript available, then retry.');
+  const allowSaved = backup.querySelector('input').checked;
+  const current = _chatIdFromPath();
+  const openChat = selected.some(chat => chat.id === current) ? extractFromDOM() : null;
+  for (const [index, { id, path }] of selected.entries()) {
+    signal.throwIfAborted();
+    const step = `chat ${index + 1} of ${selected.length}`;
+    progress.textContent = `Loading ${step}…`;
+    let convo = openChat?.chatId === id ? openChat : null;
+    if (!convo?.messages.length) {
+      try {
+        if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
+        convo = await loadExportChat(id, path, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        const saved = await exportLog(id).catch(() => null);
+        if (saved?.messages.length) backup.hidden = false;
+        if (!allowSaved || !saved?.messages.length) throw new Error(`Could not load ${step}. ${error.message}`);
+        convo = saved;
+      }
+    }
     if (!convo.title) convo.title = _findChatLink(id)?.textContent.trim() || 'Untitled';
     convos.push(convo);
   }
-  if (!convos.length) throw new Error('Select a chat first.');
+  signal.throwIfAborted();
 
   const date = new Date().toISOString().slice(0,10);
   const sanitize = t => (t||'chat').replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'_').slice(0,60)||'chat';
@@ -937,9 +963,9 @@ let lastActivityChat = observedChatKey(lastPath, location.search);
 function scheduleLog() {
   clearTimeout(logTimer);
   const chatId = _chatIdFromPath();
-  if (!_s.saveTranscripts || !chatId || previouslyEncrypted.has(chatId)) return;
+  if (readingForExport || !_s.saveTranscripts || !chatId || previouslyEncrypted.has(chatId)) return;
   logTimer = setTimeout(() => {
-    if (_extCtxOk() && _s.saveTranscripts && !previouslyEncrypted.has(chatId) && chatId === _chatIdFromPath()) {
+    if (!readingForExport && _extCtxOk() && _s.saveTranscripts && !previouslyEncrypted.has(chatId) && chatId === _chatIdFromPath()) {
       scanAndLog(chatId).catch(error => console.error('[Modus] Could not save chat log:', error.message));
     }
   }, 2200);

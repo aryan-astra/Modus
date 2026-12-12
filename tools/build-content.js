@@ -9,7 +9,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'u
 const scripts = {
   'content.js': [
     'compat/selectors.js', 'context-data.js', 'settings.js',
-    'ui-icons.js', 'export.js', 'chatlog.js', 'inspector.js', 'rename.js', 'content.js',
+    'ui-icons.js', 'export.js', 'export-reader.js', 'chatlog.js', 'inspector.js', 'rename.js', 'content.js',
   ],
   'net-sniffer.js': ['context-data.js', 'net-sniffer.js'],
 };

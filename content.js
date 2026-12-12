@@ -2,190 +2,8 @@
 (function () {
 'use strict';
 // src/compat/selectors.js
-// ===========================================================================
-// ChatGPT Enhanced - Selector Compatibility Layer
-// Centralizes all ChatGPT DOM selectors with multi-strategy fallbacks.
-// When ChatGPT changes its DOM, only this file needs updating.
-// ===========================================================================
-
-/**
- * Each entry is an array of selector strategies tried in order.
- * Strategies include:
- *   - CSS selectors (aria-label, data-testid, structural)
- *   - Structural patterns (tag + attribute combos)
- *   - Text-based matching (for elements without stable attributes)
- */
-const SELECTORS = {
-  sidebarRoot: [
-    'aside[aria-label="Sidebar"]',
-    '[data-desktop-sidebar]',
-    '[role="complementary"]',
-    'nav[aria-label="Sidebar"]',
-  ],
-
-  // Sidebar conversation links
-  sidebarLink: [
-    'a[href^="/c/"], a[href^="/uc/"], a[href^="/g/"][href*="/c/"]',
-    'nav a[href^="/c/"]',
-    'nav a[href^="/uc/"]',
-    'aside a[href^="/c/"]',
-    'aside a[href^="/uc/"]',
-    '[role="complementary"] a[href^="/c/"]',
-    '[role="complementary"] a[href^="/uc/"]',
-    '[role="navigation"] a[href^="/c/"]',
-    '[role="navigation"] a[href^="/uc/"]',
-  ],
-
-  // Message blocks in the conversation
-  msgBlock: [
-    'div[data-message-author-role]',
-    'li[data-message-role]',
-    '[data-message-author-role="user"], [data-message-author-role="assistant"]',
-    '[data-message-role="user"], [data-message-role="assistant"]',
-    'article[data-testid]',
-    'main [data-message-author-role]',
-    'main li[data-message-role]',
-    'div[class*="messageGroup"]',
-    'div[class*="message-group"]',
-  ],
-
-  // Only explicit model controls are eligible. Generic menus may be chat actions.
-  modelBtn: [
-    'main button[aria-label*="current model" i]',
-    'main [data-testid*="model-switcher" i]',
-    'main button[class*="__composer-pill"]',
-    'main button[class*="model-switcher" i]',
-    'button[aria-label*="current model" i]',
-    'header [data-testid*="model-switcher" i]',
-    'button[class*="model-switcher" i]',
-  ],
-
-  // Header / banner area
-  banner: [
-    'header',
-    '[role="banner"]',
-    'main > header',
-    'div[class*="header"]',
-  ],
-
-  // Prompt textarea / composer
-  composer: [
-    '#prompt-textarea',
-    'textarea#prompt-textarea',
-    'div[contenteditable="true"][aria-label]',
-    'div[contenteditable="true"]',
-    'textarea[aria-label*="message"]',
-    'textarea[aria-label*="prompt"]',
-  ],
-
-  // Send button
-  sendBtn: [
-    '[data-testid="send-button"]',
-    'button[data-testid="send-button"]',
-    'button[aria-label="Send"]',
-    'button[aria-label="Send message"]',
-    'button[class*="send"]',
-  ],
-
-  // Sidebar tool links
-  sidebarTools: [
-    'a[href="/images"]',
-    'a[href="/apps"]',
-    'a[href="/projects"]',
-    'a[href="/search"]',
-    'a[href="/codex"]',
-    'a[href*="/images"]',
-    'a[href*="/apps"]',
-    'a[href*="/plugins"]',
-    'button[aria-label="Deep research"]',
-    'button[aria-label*="search" i]',
-    '[data-octane-navigation-item="images"]',
-    '[data-octane-navigation-item="plugins"]',
-    '[data-octane-navigation-item="deep_research"]',
-    '[data-octane-navigation-item="search"]',
-    '[data-octane-navigation-item="projects"]',
-    '[data-octane-navigation-item="codex"]',
-    '[data-octane-navigation-item="new_chat"]',
-  ],
-
-  // Conversation title (current chat)
-  convoTitle: [
-    'h1',
-    '[data-testid="conversation-title"]',
-    'header h1',
-    'h2[class*="title"]',
-  ],
-};
-
-/**
- * Try multiple selectors and return the first matching element.
- */
-function queryFirst(key, root = document) {
-  const sels = SELECTORS[key] || [];
-  for (const sel of sels) {
-    try {
-      const el = root.querySelector(sel);
-      if (el) return el;
-    } catch {}
-  }
-  return null;
-}
-
-/**
- * Try multiple selectors and return the first non-empty NodeList.
- */
-function queryAll(key, root = document) {
-  const sels = SELECTORS[key] || [];
-  for (const sel of sels) {
-    try {
-      const nodes = root.querySelectorAll(sel);
-      if (nodes.length) return nodes;
-    } catch {}
-  }
-  // Fallback: ':not(*)' is a valid selector that matches nothing, so this
-  // returns a real (empty) NodeList instead of throwing like '' would.
-  return root.querySelectorAll(':not(*)');
-}
-
-/**
- * Check if a node matches any of the selector strategies for a key.
- */
-function nodeMatches(node, key) {
-  if (!node || node.nodeType !== 1) return false;
-  const sels = SELECTORS[key] || [];
-  for (const sel of sels) {
-    try {
-      if (node.matches(sel)) return true;
-      if (node.querySelector(sel)) return true;
-    } catch {}
-  }
-  return false;
-}
-
-/**
- * Extract conversation ID from an href.
- */
-function findSidebarRoot(root = document) {
-  const explicit = queryFirst('sidebarRoot', root);
-  const candidates = [...root.querySelectorAll('a,button')];
-  const newChat = candidates.find(el =>
-    el.matches('[data-testid="create-new-chat-button"]') ||
-    (el.getAttribute('aria-label') || '').trim().toLowerCase() === 'new chat' ||
-    (el.textContent || '').trim().toLowerCase() === 'new chat'
-  ) || candidates.find(el => el.getAttribute('href') === '/');
-  if (!newChat) return explicit;
-  const tools = candidates.filter(el => el !== newChat && nodeMatches(el, 'sidebarTools'));
-  if (!tools.length) return explicit;
-  let current = newChat;
-  while (current && current !== root) {
-    if (tools.some(tool => current.contains(tool))) return current;
-    current = current.parentElement;
-  }
-  return explicit;
-}
-
 const sidebarLandmark = 'aside, nav, [role="navigation"], [role="complementary"], [data-desktop-sidebar], [data-sidebar], [id*="sidebar" i], [data-testid*="sidebar" i], [aria-label="Chat history" i]';
-const conversationBody = 'main, [role="main"], [data-message-author-role], [role="dialog"], [role="menu"]';
+const conversationBody = 'main, [role="main"], [data-message-author-role], [data-message-role], dialog, [role="dialog"], [role="alertdialog"], [role="menu"]';
 const hiddenSidebar = '[hidden], [inert], [aria-hidden="true"]';
 
 function sidebarChatLinks(root) {
@@ -193,54 +11,50 @@ function sidebarChatLinks(root) {
   const origin = root.ownerDocument.location.origin;
   return [...root.querySelectorAll('a[href*="/c/"], a[href*="/uc/"]')].filter(link => {
     if (link.closest(conversationBody) || link.closest(hiddenSidebar)) return false;
-    return link.origin === origin && /^\/(?:[^/]+\/)*(?:c|uc)\/[\w:%-]+\/?$/.test(link.pathname);
+    return link.origin === origin && conversationId(link.pathname);
   });
 }
 
-function findHistorySidebar(root = document) {
-  let best = null;
-  let bestCount = 0;
+// Walk each sidebar and its shared shell once. Never promote a chat, dialog
+// or the whole page to a sidebar just because it contains a matching link.
+function* sidebarRegions(root) {
   const examined = new Set();
-  for (const region of root.querySelectorAll(sidebarLandmark)) {
+  for (const region of root.querySelectorAll(sidebarLandmark + ', [data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]')) {
     if (region.closest(conversationBody) || region.closest(hiddenSidebar)) continue;
     if (region.checkVisibility?.({ visibilityProperty: true }) === false &&
         region.ownerDocument.defaultView.getComputedStyle(region).display !== 'contents') continue;
     for (let owner = region; owner && owner !== root.body && owner !== root; owner = owner.parentElement) {
       if (examined.has(owner) || owner.querySelector('main, [role="main"]')) break;
       examined.add(owner);
-      const count = sidebarChatLinks(owner).length;
-      if (count > bestCount || (count === bestCount && count > 0 && best?.contains(owner))) {
-        best = owner;
-        bestCount = count;
-      }
+      if (!owner.matches('a, button')) yield owner;
+    }
+  }
+}
+
+function findSidebarRoot(root = document) {
+  let fallback;
+  for (const region of sidebarRegions(root)) {
+    const hasNewChat = region.querySelector('a[href="/"], [data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]');
+    if (hasNewChat && region.querySelector('a[href]:not([href="/"]), [data-octane-navigation-item]:not([data-octane-navigation-item="new_chat"])')) {
+      return region;
+    }
+    if (hasNewChat || region.matches('[data-desktop-sidebar], [aria-label="Sidebar" i], [data-sidebar]')) fallback = region;
+    else fallback ??= region;
+  }
+  return fallback ?? null;
+}
+
+function findHistorySidebar(root = document) {
+  let best = null;
+  let bestCount = 0;
+  for (const owner of sidebarRegions(root)) {
+    const count = sidebarChatLinks(owner).length;
+    if (count > bestCount || (count > 0 && count === bestCount && best.contains(owner))) {
+      best = owner;
+      bestCount = count;
     }
   }
   return best;
-}
-
-function extractId(href) {
-  const m = href?.match(/\/(?:c|uc)\/([^/?#]+)/);
-  return m ? m[1] : null;
-}
-
-/**
- * Find element by visible text content using TreeWalker (efficient).
- */
-function findByText(text, root = document) {
-  const doc = root.ownerDocument || document;
-  const nodeFilter = doc.defaultView?.NodeFilter || NodeFilter;
-  const tw = doc.createTreeWalker(root, nodeFilter.SHOW_TEXT, {
-    acceptNode: n => n.textContent.trim() === text ? nodeFilter.FILTER_ACCEPT : nodeFilter.FILTER_SKIP,
-  });
-  const tn = tw.nextNode();
-  return tn ? tn.parentElement : null;
-}
-
-/**
- * Find element by href attribute.
- */
-function findByHref(href, root = document) {
-  return root.querySelector(`a[href="${href}"]`) || null;
 }
 
 // src/context-data.js
@@ -1753,7 +1567,7 @@ const previouslyEncrypted = new Set();
 const selectionInputs = new WeakMap();
 
 function injectCheckboxes() {
-  const nav = _getHistoryNav();
+  const nav = findHistorySidebar();
   const links = sidebarChatLinks(nav);
   const controlsInUse = new Set();
   links.forEach((link, idx) => {
@@ -1796,7 +1610,7 @@ function injectCheckboxes() {
     cb.addEventListener('change', e => {
       e.stopPropagation();
       const currentChatId = cb.dataset.chatId || chatId;
-      const currentNav = _getHistoryNav();
+      const currentNav = findHistorySidebar();
       const controls = currentNav?.querySelectorAll('.cgpt-cb') || [];
       if (shiftSelection && currentNav?.contains(_lastCb) && _lastCb !== cb) {
         const lo = Math.min(+_lastCb.dataset.index, +cb.dataset.index);
@@ -1866,7 +1680,7 @@ function selectionButton(label, icon, action, style = '') {
   return button;
 }
 
-function _renderActionBar(nav = _getHistoryNav()) {
+function _renderActionBar(nav = findHistorySidebar()) {
   let bar = document.getElementById('cgpt-action-bar');
   if (!_selectedIds.size) { bar?.remove(); return; }
   const host = document.fullscreenElement || document.body;
@@ -2054,7 +1868,7 @@ async function _applyNativeAction(link, id, action) {
   const existingDialogs = new Set([...document.querySelectorAll(nativeDialogs)].filter(_visibleControl));
   const item = await _openChatMenu(trigger, action);
   if (!item || !link.isConnected || conversationId(link.pathname) !== id || !_s.bulkActions) return false;
-  const sidebar = _getHistoryNav();
+  const sidebar = findHistorySidebar();
   item.click();
   if (action === 'delete' && !await _confirmNativeDelete(existingDialogs)) return false;
 
@@ -2062,7 +1876,7 @@ async function _applyNativeAction(link, id, action) {
   // be replaced during a native update even when the action did not succeed.
   let absentSince = null;
   return Boolean(await _waitForControl(() => {
-    const available = sidebar?.isConnected || _getHistoryNav();
+    const available = sidebar?.isConnected || findHistorySidebar();
     const dialogsClosed = [...document.querySelectorAll(nativeDialogs)]
       .every(dialog => existingDialogs.has(dialog) || !_visibleControl(dialog));
     if (available && dialogsClosed && !_sidebarContainsChat(id) &&
@@ -2184,16 +1998,6 @@ const compactItems = {
 let compactSources = [];
 let exploreObserver;
 
-function _getHistoryNav() {
-  return findHistorySidebar();
-}
-
-function _findNewChatElement(nav = findSidebarRoot()) {
-  return [...(nav?.querySelectorAll('a, button') || [])].find(element =>
-    element.matches('[data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]') ||
-    (element.getAttribute('aria-label') || element.textContent).trim().toLowerCase() === 'new chat');
-}
-
 function _sidebarRow(element) {
   return element.closest('li') || element;
 }
@@ -2229,7 +2033,7 @@ function _connectExploreShortcut(button, native) {
         const menu = document.getElementById(id);
         if (!menu || native.getAttribute('aria-expanded') !== 'true') return;
         const positioned = menu.closest('[data-radix-popper-content-wrapper]') || menu;
-        const sidebar = _getHistoryNav()?.getBoundingClientRect();
+        const sidebar = findHistorySidebar()?.getBoundingClientRect();
         const rect = button.getBoundingClientRect();
         const width = positioned.getBoundingClientRect().width || 160;
         const leftEdge = Math.max(8, (sidebar?.left ?? 0) + 8);
@@ -2266,12 +2070,12 @@ function _connectExploreShortcut(button, native) {
 }
 
 function setupCompactSidebar() {
-  const nav = findSidebarRoot() || _getHistoryNav();
+  const nav = findSidebarRoot();
   if (!nav) { _clearCompactSidebar(); return; }
   const sources = [];
   const seen = new Set();
   for (const native of nav.querySelectorAll('a, button')) {
-    if (native.closest('#cgpt-icon-grid') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
+    if (native.closest('#cgpt-icon-grid, main, [role="main"], [role="dialog"], dialog, [role="menu"], [hidden], [inert]') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
     const href = native.getAttribute('href') || '';
     const label = (native.getAttribute('aria-label') || native.textContent).trim();
     const name = native.getAttribute('data-octane-navigation-item') || href.match(/^\/([a-z_]+)(?:[/?#]|$)/)?.[1] || label.toLowerCase();
@@ -2350,7 +2154,7 @@ function _scheduleDateGroups() {
 }
 
 function setupDateGroups() {
-  const nav = _getHistoryNav();
+  const nav = findHistorySidebar();
   if (!nav) return;
   const groups = new Map();
   for (const link of sidebarChatLinks(nav)) {
@@ -2402,7 +2206,7 @@ function teardownDateGroups() {
 }
 
 function _chatLinks(id) {
-  return sidebarChatLinks(_getHistoryNav()).filter(link => conversationId(link.pathname) === id);
+  return sidebarChatLinks(findHistorySidebar()).filter(link => conversationId(link.pathname) === id);
 }
 
 function _findChatLink(id) {

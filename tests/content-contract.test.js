@@ -588,3 +588,22 @@ it('uses a saved chat date until the sidebar list provides its own', async t => 
   await window.fetch(path);
   assert.equal(document.querySelector('[data-cgpt-dg-hdr="Today"]'), null);
 });
+
+it('groups reported seconds, milliseconds and ISO timestamps by local calendar day', async t => {
+  const { dom, window } = fakePage('/c/test-chat');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  const dates = [0, 1, 6, 29, 30].map((days, index) => {
+    const date = new Date();
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() - days);
+    return { id: 'test-' + index, time: index === 0 ? date.toISOString() : date.getTime() / (index % 2 ? 1000 : 1) };
+  });
+  document.querySelector('nav').innerHTML = dates.map(({ id }) => `<div><a href="/c/${id}">Chat</a></div>`).join('');
+  window.eval(content);
+  window.postMessage({ source: 'cgpt-modus-net', kind: 'conversations', phase: 'data', request: 1,
+    revision: 1, at: Date.now(), data: dates }, window.location.origin);
+  const headings = () => [...document.querySelectorAll('[data-cgpt-dg-hdr]')].map(el => el.dataset.cgptDgHdr);
+  await waitFor(() => headings().length);
+  assert.deepEqual(headings(), ['Today', 'Yesterday', 'Last 7 days', 'Last 30 days', 'Older']);
+});

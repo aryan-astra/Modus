@@ -106,7 +106,7 @@ const previouslyEncrypted = new Set();
 const selectionInputs = new WeakMap();
 
 function injectCheckboxes() {
-  const nav = _getHistoryNav();
+  const nav = findHistorySidebar();
   const links = sidebarChatLinks(nav);
   const controlsInUse = new Set();
   links.forEach((link, idx) => {
@@ -149,7 +149,7 @@ function injectCheckboxes() {
     cb.addEventListener('change', e => {
       e.stopPropagation();
       const currentChatId = cb.dataset.chatId || chatId;
-      const currentNav = _getHistoryNav();
+      const currentNav = findHistorySidebar();
       const controls = currentNav?.querySelectorAll('.cgpt-cb') || [];
       if (shiftSelection && currentNav?.contains(_lastCb) && _lastCb !== cb) {
         const lo = Math.min(+_lastCb.dataset.index, +cb.dataset.index);
@@ -219,7 +219,7 @@ function selectionButton(label, icon, action, style = '') {
   return button;
 }
 
-function _renderActionBar(nav = _getHistoryNav()) {
+function _renderActionBar(nav = findHistorySidebar()) {
   let bar = document.getElementById('cgpt-action-bar');
   if (!_selectedIds.size) { bar?.remove(); return; }
   const host = document.fullscreenElement || document.body;
@@ -407,7 +407,7 @@ async function _applyNativeAction(link, id, action) {
   const existingDialogs = new Set([...document.querySelectorAll(nativeDialogs)].filter(_visibleControl));
   const item = await _openChatMenu(trigger, action);
   if (!item || !link.isConnected || conversationId(link.pathname) !== id || !_s.bulkActions) return false;
-  const sidebar = _getHistoryNav();
+  const sidebar = findHistorySidebar();
   item.click();
   if (action === 'delete' && !await _confirmNativeDelete(existingDialogs)) return false;
 
@@ -415,7 +415,7 @@ async function _applyNativeAction(link, id, action) {
   // be replaced during a native update even when the action did not succeed.
   let absentSince = null;
   return Boolean(await _waitForControl(() => {
-    const available = sidebar?.isConnected || _getHistoryNav();
+    const available = sidebar?.isConnected || findHistorySidebar();
     const dialogsClosed = [...document.querySelectorAll(nativeDialogs)]
       .every(dialog => existingDialogs.has(dialog) || !_visibleControl(dialog));
     if (available && dialogsClosed && !_sidebarContainsChat(id) &&
@@ -537,16 +537,6 @@ const compactItems = {
 let compactSources = [];
 let exploreObserver;
 
-function _getHistoryNav() {
-  return findHistorySidebar();
-}
-
-function _findNewChatElement(nav = findSidebarRoot()) {
-  return [...(nav?.querySelectorAll('a, button') || [])].find(element =>
-    element.matches('[data-testid="create-new-chat-button"], [data-octane-navigation-item="new_chat"]') ||
-    (element.getAttribute('aria-label') || element.textContent).trim().toLowerCase() === 'new chat');
-}
-
 function _sidebarRow(element) {
   return element.closest('li') || element;
 }
@@ -582,7 +572,7 @@ function _connectExploreShortcut(button, native) {
         const menu = document.getElementById(id);
         if (!menu || native.getAttribute('aria-expanded') !== 'true') return;
         const positioned = menu.closest('[data-radix-popper-content-wrapper]') || menu;
-        const sidebar = _getHistoryNav()?.getBoundingClientRect();
+        const sidebar = findHistorySidebar()?.getBoundingClientRect();
         const rect = button.getBoundingClientRect();
         const width = positioned.getBoundingClientRect().width || 160;
         const leftEdge = Math.max(8, (sidebar?.left ?? 0) + 8);
@@ -619,12 +609,12 @@ function _connectExploreShortcut(button, native) {
 }
 
 function setupCompactSidebar() {
-  const nav = findSidebarRoot() || _getHistoryNav();
+  const nav = findSidebarRoot();
   if (!nav) { _clearCompactSidebar(); return; }
   const sources = [];
   const seen = new Set();
   for (const native of nav.querySelectorAll('a, button')) {
-    if (native.closest('#cgpt-icon-grid') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
+    if (native.closest('#cgpt-icon-grid, main, [role="main"], [role="dialog"], dialog, [role="menu"], [hidden], [inert]') || native.closest('a[href*="/c/"], a[href*="/uc/"]')) continue;
     const href = native.getAttribute('href') || '';
     const label = (native.getAttribute('aria-label') || native.textContent).trim();
     const name = native.getAttribute('data-octane-navigation-item') || href.match(/^\/([a-z_]+)(?:[/?#]|$)/)?.[1] || label.toLowerCase();
@@ -703,7 +693,7 @@ function _scheduleDateGroups() {
 }
 
 function setupDateGroups() {
-  const nav = _getHistoryNav();
+  const nav = findHistorySidebar();
   if (!nav) return;
   const groups = new Map();
   for (const link of sidebarChatLinks(nav)) {
@@ -755,7 +745,7 @@ function teardownDateGroups() {
 }
 
 function _chatLinks(id) {
-  return sidebarChatLinks(_getHistoryNav()).filter(link => conversationId(link.pathname) === id);
+  return sidebarChatLinks(findHistorySidebar()).filter(link => conversationId(link.pathname) === id);
 }
 
 function _findChatLink(id) {

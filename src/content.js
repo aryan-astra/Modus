@@ -13,7 +13,7 @@ import { setupTitleRename } from './rename.js';
 import { modusIcon } from './ui-icons.js';
 import { conversationId, observedChatKey, temporaryChatKey } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates, forgetTemporaryActivity } from './inspector.js';
-import { DEFAULT_SETTINGS, loadSettings } from './settings.js';
+import { DEFAULT_SETTINGS, loadSettings, settingValue } from './settings.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
   extractFromDOM,
@@ -1031,8 +1031,10 @@ function _apply(key) {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (!_uiReady || !_extCtxOk() || area !== 'local') return;
   for (const [key, change] of Object.entries(changes)) {
-    if (!(key in DEFAULT_SETTINGS)) continue;
-    _s[key] = change.newValue ?? DEFAULT_SETTINGS[key];
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue;
+    const value = settingValue(key, change.newValue);
+    if (_s[key] === value) continue;
+    _s[key] = value;
     _apply(key);
   }
 });

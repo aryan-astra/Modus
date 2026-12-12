@@ -93,7 +93,7 @@ async function init() {
 
   const settings = await loadSettings();
   for (const { key, control } of controls) {
-    control.checked = Boolean(settings[key]);
+    control.checked = settings[key];
     control.disabled = false;
     let pending = null;
     control.addEventListener('change', async () => {
@@ -108,7 +108,7 @@ async function init() {
         await chrome.storage.local.set({ [key]: pending });
         settings[key] = pending;
       } catch {
-        control.checked = Boolean(settings[key]);
+        control.checked = settings[key];
         showError('Could not save this setting.');
       } finally {
         pending = null;

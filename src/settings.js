@@ -9,9 +9,15 @@ export const DEFAULT_SETTINGS = {
   saveTranscripts: false,
 };
 
+export function settingValue(key, value) {
+  return typeof value === 'boolean' ? value : DEFAULT_SETTINGS[key];
+}
+
 export async function loadSettings() {
-  const saved = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
-  const missing = Object.keys(DEFAULT_SETTINGS).filter(key => !(key in saved));
+  const keys = Object.keys(DEFAULT_SETTINGS);
+  const saved = await chrome.storage.local.get(keys);
+  const missing = keys.filter(key => !Object.hasOwn(saved, key));
   const old = missing.length ? await chrome.storage.sync.get(missing).catch(() => ({})) : {};
-  return { ...DEFAULT_SETTINGS, ...old, ...saved };
+  const values = { ...old, ...saved };
+  return Object.fromEntries(keys.map(key => [key, settingValue(key, values[key])]));
 }

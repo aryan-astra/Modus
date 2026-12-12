@@ -435,11 +435,17 @@ const DEFAULT_SETTINGS = {
   saveTranscripts: false,
 };
 
+function settingValue(key, value) {
+  return typeof value === 'boolean' ? value : DEFAULT_SETTINGS[key];
+}
+
 async function loadSettings() {
-  const saved = await chrome.storage.local.get(Object.keys(DEFAULT_SETTINGS));
-  const missing = Object.keys(DEFAULT_SETTINGS).filter(key => !(key in saved));
+  const keys = Object.keys(DEFAULT_SETTINGS);
+  const saved = await chrome.storage.local.get(keys);
+  const missing = keys.filter(key => !Object.hasOwn(saved, key));
   const old = missing.length ? await chrome.storage.sync.get(missing).catch(() => ({})) : {};
-  return { ...DEFAULT_SETTINGS, ...old, ...saved };
+  const values = { ...old, ...saved };
+  return Object.fromEntries(keys.map(key => [key, settingValue(key, values[key])]));
 }
 
 // src/ui-icons.js
@@ -2418,8 +2424,10 @@ function _apply(key) {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (!_uiReady || !_extCtxOk() || area !== 'local') return;
   for (const [key, change] of Object.entries(changes)) {
-    if (!(key in DEFAULT_SETTINGS)) continue;
-    _s[key] = change.newValue ?? DEFAULT_SETTINGS[key];
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue;
+    const value = settingValue(key, change.newValue);
+    if (_s[key] === value) continue;
+    _s[key] = value;
     _apply(key);
   }
 });

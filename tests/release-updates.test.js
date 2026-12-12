@@ -26,6 +26,7 @@ it('checks by default, shares concurrent checks, caches valid ZIPs and clears th
   globalThis.chrome = {
     runtime: {
       id: 'modus',
+      onConnect: event('connect'),
       onInstalled: event('installed'),
       onStartup: event('startup'),
       onMessage: event('message'),

@@ -90,6 +90,7 @@ jobs:
             background.js \
             content.js \
             net-sniffer.js \
+            src/export-tabs.js \
             src/settings.js \
             src/release-updates.js \
             popup.html \

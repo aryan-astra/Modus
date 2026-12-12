@@ -507,13 +507,12 @@ function modusIcon(name) {
 }
 
 // src/export.js
-function extractFromDOM(doc = document) {
+function extractFromDOM(doc = document, model = null) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
 
   const titleEl = doc.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
   const title = titleEl?.textContent.trim() || doc.title.trim() || 'Untitled';
-  const model = doc.getElementById('cgpt-activity-button')?.dataset.responseModel || null;
 
   const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]') || doc;
   const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
@@ -738,6 +737,12 @@ function printHtml(html, w = window.open('', '_blank', 'width=940,height=720')) 
 }
 
 // src/export-reader.js
+// Inactive tabs may never paint a badge. Use the same chat-scoped facts
+// as Activity even when the user has hidden all Activity controls.
+function readTranscript() {
+  return extractFromDOM(document, getInspectorSnapshot().model);
+}
+
 // The worker creates one inactive tab per requested chat. Only extension
 // messaging carries the result. Never send transcript text through postMessage.
 let readingForExport = false;
@@ -769,7 +774,7 @@ function readExportPage(id) {
     function inspect() {
       if (conversationId(location.pathname) !== id) return finish(null);
       if (document.readyState === 'loading' || document.querySelector('[data-testid="stop-button"]')) return schedule();
-      const chat = extractFromDOM();
+      const chat = readTranscript();
       if (!chat?.messages.length) return schedule();
       finish(chat);
     }
@@ -823,7 +828,7 @@ const LEGACY_LOG_KEY = 'cgpt_chatlog_v1';
 const MAX_LOG_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 async function scanAndLog(chatId) {
-  const chat = extractFromDOM();
+  const chat = readTranscript();
   if (chat?.chatId !== chatId || !chat.messages.length) return;
   await chrome.storage.local.set({ [LOG_PREFIX + chatId]: { ...chat, capturedAt: Date.now() } });
 }
@@ -2440,7 +2445,7 @@ async function _runExport(format, selected, progress, printWindow, signal, backu
   const convos = [];
   const allowSaved = backup.querySelector('input').checked;
   const current = _chatIdFromPath();
-  const openChat = selected.some(chat => chat.id === current) ? extractFromDOM() : null;
+  const openChat = selected.some(chat => chat.id === current) ? readTranscript() : null;
   for (const [index, { id, path }] of selected.entries()) {
     signal.throwIfAborted();
     const step = `chat ${index + 1} of ${selected.length}`;

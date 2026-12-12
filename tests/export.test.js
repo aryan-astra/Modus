@@ -38,7 +38,7 @@ describe('Export Module', () => {
 
   it('exports modern ChatGPT turns and retains heading, list and code formatting', t => {
     const { window } = new JSDOM(`<title>Browser chat</title>
-      <button id="cgpt-activity-button" data-response-model="Observed model"></button>
+      <button id="cgpt-activity-button" data-response-model="Stale badge"></button>
       <div role="region" aria-label="Conversation">
         <div data-chatgpt-search-unit-key="turn:0:user"><div data-user-message-bubble>Example question</div><button>Copy message</button></div>
         <div data-chatgpt-search-unit-key="turn:1:assistant"><div data-response-body>
@@ -46,7 +46,8 @@ describe('Export Module', () => {
         </div><button>Copy response</button></div>
       </div>`, { url: 'https://chatgpt.com/c/sample' });
     t.after(() => window.close());
-    const chat = extractFromDOM(window.document);
+    assert.equal(extractFromDOM(window.document).model, null);
+    const chat = extractFromDOM(window.document, 'Observed model');
     assert.equal(chat.title, 'Browser chat');
     assert.equal(chat.model, 'Observed model');
     assert.equal(chat.messageCount, 2);

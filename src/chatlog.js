@@ -1,11 +1,11 @@
-import { extractFromDOM } from './export.js';
+import { readTranscript } from './export-reader.js';
 
 const LOG_PREFIX = 'cgpt_chatlog_snapshot:';
 const LEGACY_LOG_KEY = 'cgpt_chatlog_v1';
 const MAX_LOG_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 export async function scanAndLog(chatId) {
-  const chat = extractFromDOM();
+  const chat = readTranscript();
   if (chat?.chatId !== chatId || !chat.messages.length) return;
   await chrome.storage.local.set({ [LOG_PREFIX + chatId]: { ...chat, capturedAt: Date.now() } });
 }

@@ -455,49 +455,23 @@ function modusIcon(name) {
 }
 
 // src/export.js
-// ===========================================================================
-// ChatGPT Enhanced - Export Module
-// Extracts conversation data from the DOM and formats local exports.
-// Supports Markdown, Plain Text, PDF, and JSON formats.
-// Also supports a "context package" format for portability to other AIs.
-// ===========================================================================
-
-
-/**
- * Extract conversation data from the current page DOM.
- * This is the primary extraction method — more reliable than API calls
- * because it reads what the user actually sees.
- */
-function extractFromDOM() {
-  const chatId = conversationId(location.pathname);
+function extractFromDOM(doc = document) {
+  const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
 
-  const titleEl = document.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
-  const title = titleEl?.textContent.trim() || document.title.trim() || 'Untitled';
-  const model = document.getElementById('cgpt-activity-button')?.dataset.responseModel || null;
+  const titleEl = doc.querySelector('[data-testid="conversation-title"], nav a[aria-current="page"], [aria-label="Chat history"] a[aria-current="page"]');
+  const title = titleEl?.textContent.trim() || doc.title.trim() || 'Untitled';
+  const model = doc.getElementById('cgpt-activity-button')?.dataset.responseModel || null;
 
-  const msgs = getTranscriptEntries().map(({ role, text, body }) => {
-    const markdown = role === 'assistant' ? exportMarkdownNode(body).trim() : '';
-    return { role, text, ...(markdown && markdown !== text ? { markdown } : {}) };
-  });
-
-  return {
-    chatId, title, model,
-    exportedAt: new Date().toISOString(),
-    messageCount: msgs.length,
-    messages: msgs,
-    source: 'DOM',
-  };
-}
-
-function getTranscriptEntries() {
-  const transcript = document.querySelector('[role="region"][aria-label="Conversation"]') || document;
+  const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]') || doc;
   const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
   const legacy = '[data-message-author-role="user"], [data-message-author-role="assistant"], [data-message-role="user"], [data-message-role="assistant"]';
   const seen = new Set();
   const msgs = [];
-  const messageNodes = transcript.querySelectorAll(modern);
-  for (const node of messageNodes.length ? messageNodes : transcript.querySelectorAll(legacy)) {
+  // One page can contain both layouts, including two wrappers for one turn.
+  for (const node of transcript.querySelectorAll(modern + ', ' + legacy)) {
+    const modernTurn = node.matches(modern);
+    if (!modernTurn && (node.closest(modern) || node.querySelector(modern))) continue;
     const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||
       node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
     const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');
@@ -505,14 +479,18 @@ function getTranscriptEntries() {
     const source = role === 'user'
       ? node.querySelector('[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]')
       : node.querySelector('[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]');
-    if (!source && node.matches(modern)) continue;
+    if (!source && modernTurn) continue;
     const body = source || node;
     const text = (body.innerText || body.textContent || '').trim();
     if (!text) continue;
     if (id) seen.add(id);
-    msgs.push({ role, text, element: node, body });
+    const markdown = role === 'assistant' ? exportMarkdownNode(body).trim() : '';
+    msgs.push({ role, text, ...(markdown && markdown !== text ? { markdown } : {}) });
   }
-  return msgs;
+  return {
+    chatId, title, model, exportedAt: new Date().toISOString(),
+    messageCount: msgs.length, messages: msgs, source: 'DOM',
+  };
 }
 
 function exportMarkdownNode(node) {
@@ -545,42 +523,6 @@ function exportMarkdownNode(node) {
   if (tag === 'BLOCKQUOTE') return `\n${content.trim().split('\n').map(line => '> ' + line).join('\n')}\n\n`;
   if (['P', 'UL', 'OL'].includes(tag)) return `${content.trimEnd()}\n\n`;
   return content;
-}
-
-/**
- * Parse the ChatGPT conversation API response into a normalized format.
- */
-function parseApiResponse(data, chatId) {
-  if (!data?.mapping) return null;
-  const map = data.mapping;
-  const path = [];
-  let cur = data.current_node;
-  const seen = new Set();
-  while (cur && map[cur] && !seen.has(cur)) {
-    seen.add(cur);
-    const node = map[cur];
-    const msg = node.message;
-    if (msg?.author && msg?.content) {
-      const role = msg.author.role;
-      const parts = msg.content.parts;
-      const text = Array.isArray(parts)
-        ? parts.map(p => typeof p === 'string' ? p : (p?.text || '')).join('')
-        : (msg.content.text || '');
-      if ((role === 'user' || role === 'assistant') && text.trim()) {
-        path.unshift({ role, text: text.trim(), createTime: msg.create_time });
-      }
-    }
-    cur = node.parent;
-  }
-  return {
-    chatId,
-    title: data.title || 'Untitled',
-    model: data.default_model_slug || null,
-    exportedAt: new Date().toISOString(),
-    messageCount: path.length,
-    messages: path.map(m => ({ role: m.role, text: m.text })),
-    source: 'API',
-  };
 }
 
 /**
@@ -767,17 +709,6 @@ async function exportLog(chatId) {
       .map(({ role, text }) => ({ role, text }));
     return messages.length ? { chatId, messages, messageCount: messages.length, source: 'Legacy chat log' } : null;
   } catch { return null; }
-}
-
-async function clearLog(chatId) {
-  await chrome.storage.local.remove(LOG_PREFIX + chatId);
-  try {
-    const legacy = JSON.parse(localStorage.getItem(LEGACY_LOG_KEY) || '{}');
-    if (Object.hasOwn(legacy, chatId)) {
-      delete legacy[chatId];
-      localStorage.setItem(LEGACY_LOG_KEY, JSON.stringify(legacy));
-    }
-  } catch { /* older storage may be unavailable */ }
 }
 
 // src/inspector.js

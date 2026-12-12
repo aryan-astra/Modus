@@ -24,14 +24,3 @@ export async function exportLog(chatId) {
     return messages.length ? { chatId, messages, messageCount: messages.length, source: 'Legacy chat log' } : null;
   } catch { return null; }
 }
-
-export async function clearLog(chatId) {
-  await chrome.storage.local.remove(LOG_PREFIX + chatId);
-  try {
-    const legacy = JSON.parse(localStorage.getItem(LEGACY_LOG_KEY) || '{}');
-    if (Object.hasOwn(legacy, chatId)) {
-      delete legacy[chatId];
-      localStorage.setItem(LEGACY_LOG_KEY, JSON.stringify(legacy));
-    }
-  } catch { /* older storage may be unavailable */ }
-}

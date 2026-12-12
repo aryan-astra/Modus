@@ -62,6 +62,18 @@ describe('Export Module', () => {
     assert.doesNotMatch(pdf, /<img>|<script>/);
   });
 
+  it('prints the model and source by chat rather than labeling every chat with the first model', () => {
+    const html = toPdfHtml([
+      { ...sampleConvo, source: 'DOM' },
+      { ...sampleConvo, title: 'Second', model: null, source: 'Saved transcript' },
+    ]);
+    const { window } = new JSDOM(html);
+    const labels = [...window.document.querySelectorAll('.ctitle + .meta')].map(node => node.textContent);
+    assert.deepEqual(labels, ['Model: gpt-4oSource: DOM', 'Model: Not reportedSource: Saved transcript']);
+    assert.equal(window.document.querySelector('.meta').textContent.includes('gpt-4o'), false);
+    window.close();
+  });
+
   describe('toMarkdown', () => {
     it('should produce valid Markdown', () => {
       const md = toMarkdown(sampleConvo);

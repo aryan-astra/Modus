@@ -77,8 +77,13 @@ function ingestObservation(event) {
     _scheduleDateGroups();
   }
   if (item.kind === 'turn' && item.data?.limits) rememberObservation('streamLimits', null, { ...item, data: item.data.limits });
-  if (item.kind === 'turn' && item.id && /^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId) && item.originId !== item.id) {
-    rememberObservation('turn', item.originId, item);
+  if (item.kind === 'turn' && item.id && item.originId && !temporary && item.originId !== item.id) {
+    if (/^(?:WEB:|local-chatgpt:)[\w-]+$/.test(item.originId)) rememberObservation('turn', item.originId, item);
+    else if (observations.get('turn:' + item.originId)?.request === item.request) {
+      // A new branch acquired its own server ID. Stop showing its pending
+      // request in the chat that was open when the request began.
+      observations.delete('turn:' + item.originId);
+    }
   }
   scheduleInspector();
 }
@@ -96,14 +101,22 @@ function observedConversation(id) {
   if (!id) return {};
   const history = observations.get(`conversation:${id}`);
   const turn = observations.get(`turn:${id}`);
-  if (!turn) return { data: history?.data, warningKey: history && id + ':' + history.request, status: history ? 'ready' : 'waiting' };
+  const saved = () => ({
+    data: history?.data, warningKey: history && id + ':' + history.request, status: history?.data?.replyId ? 'ready' : 'waiting',
+  });
+  if (!turn) return saved();
   const reply = turn.data;
   const sameReply = Boolean(reply?.replyId && history?.data?.replyId === reply.replyId);
-  const newerDetail = history?.request > turn.request && history.data?.replyAt >= turn.startedAt;
-  const detail = newerDetail || (sameReply && history.request > turn.request) ? history.data : null;
-  const data = { requested: reply?.requested ?? detail?.requested, files: sameReply ? history.data.files : detail?.files };
-  for (const field of ['model', 'used', 'output', 'total', 'finish']) {
-    data[field] = (newerDetail && !sameReply ? detail?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
+  const laterHistory = history?.request > turn.request;
+  const afterTurn = turn.phase === 'end' && history?.startedAt >= turn.at;
+  const newerDetail = laterHistory && (history.data?.replyAt >= turn.startedAt || afterTurn && history.data?.replyAt == null);
+  // A saved active branch can change after streaming ends. Never combine
+  // facts from two replies, including when the new history omits timestamps.
+  if (!sameReply && newerDetail) return saved();
+  const detail = sameReply && laterHistory ? history.data : null;
+  const data = { files: sameReply ? history.data.files : null };
+  for (const field of ['model', 'used', 'output', 'total', 'finish', 'requested']) {
+    data[field] = (afterTurn ? detail?.[field] ?? reply?.[field] : reply?.[field] ?? detail?.[field]) ?? null;
   }
   return {
     data,

@@ -1,4 +1,4 @@
-import { SNIFF_SOURCE, conversationId, observedChatKey, observedEndpoint, identifyResponse, projectResponse, createTurnReader } from './context-data.js';
+import { SNIFF_SOURCE, observedChatKey, observedEndpoint, identifyResponse, projectResponse, createTurnReader } from './context-data.js';
 
 if (!window.__modusNetworkObserver) {
   window.__modusNetworkObserver = true;
@@ -55,14 +55,12 @@ function observePageTraffic() {
   }
 
   function publishJson(request, json) {
-    const value = json?.data?.message ? json.data : json;
-    if (request.endpoint.kind === 'turn' || request.endpoint.kind === 'unclassified' &&
-        conversationId('/c/' + (value?.conversation_id ?? '')) && value.message?.author?.role === 'assistant') {
-      const turn = createTurnReader()(value);
+    if (request.endpoint.kind === 'turn' || request.endpoint.kind === 'unclassified' && (json?.message || json?.data?.message)) {
+      const turn = createTurnReader()(json);
       if (request.endpoint.kind === 'turn' || turn?.id && turn.facts?.replyId) {
         emit({ ...request, endpoint: { kind: 'turn' } }, 'end', turn?.facts ?? null, turn?.id ?? request.chat);
+        return;
       }
-      return;
     }
     const matched = identifyResponse(request.endpoint, json);
     if (!matched) return;
@@ -102,6 +100,10 @@ function observePageTraffic() {
     }
 
     return {
+      fail() {
+        if (!closed && announced && !current?.finished) emit(turnRequest, 'error', null, current?.id ?? request.chat);
+        closed = true;
+      },
       feed(chunk, done = false) {
         if (closed) return;
         buffer += chunk;
@@ -164,6 +166,10 @@ function observePageTraffic() {
         publisher.feed(decoder.decode(value, { stream: !done }), done);
         if (done) break;
       }
+    } catch {
+      // The stream may already have identified a new saved chat. Retire
+      // that request even when it began on the ID-less new-chat page.
+      publisher.fail();
     } finally {
       reader.cancel().catch(() => {});
     }
@@ -173,11 +179,17 @@ function observePageTraffic() {
     if (request.endpoint?.kind === 'turn') emit(request, 'error', null, request.chat);
   }
 
+  function responseEndpoint(request, url) {
+    if (!request.endpoint || !['GET', 'POST'].includes(request.method)) return null;
+    const actual = observedEndpoint(url, request.method, origin);
+    if (!actual || request.endpoint.id && actual.id !== request.endpoint.id) return null;
+    return request.endpoint.kind === 'turn' && actual.kind === 'unclassified' ? request.endpoint : actual;
+  }
+
   async function observeResponse(response, request) {
     if (sameOrigin(response.url)) recordTraffic(request);
-    if (!request.endpoint) return;
-    const actual = observedEndpoint(response.url, request.method, origin);
-    if (!actual || (request.endpoint.id && actual.id !== request.endpoint.id) || !response.ok) { missedTurn(request); return; }
+    const actual = responseEndpoint(request, response.url);
+    if (!actual || !response.ok) { missedTurn(request); return; }
     const type = response.headers.get('content-type')?.toLowerCase() ?? '';
     const matched = { ...request, endpoint: actual };
     if (type.includes('text/event-stream')) await readEventStream(response, matched);
@@ -229,11 +241,11 @@ function observePageTraffic() {
       const textResponse = () => !this.responseType || this.responseType === 'text';
       const isStream = () => textResponse() && this.getResponseHeader?.('content-type')?.toLowerCase().includes('text/event-stream');
       const matchedResponse = () => {
-        if (!target.endpoint || this.status < 200 || this.status >= 300) return null;
-        const actual = observedEndpoint(this.responseURL, target.method, origin);
-        if (!actual || target.endpoint.id && actual.id !== target.endpoint.id) return null;
-        return { ...request, endpoint: actual };
+        if (this.status < 200 || this.status >= 300) return null;
+        const endpoint = responseEndpoint(target, this.responseURL);
+        return endpoint ? { ...request, endpoint } : null;
       };
+      const fail = () => publisher ? publisher.fail() : missedTurn(request);
       const stream = (matched, done) => {
         publisher ??= createFramePublisher(matched);
         const text = this.responseText;
@@ -252,15 +264,16 @@ function observePageTraffic() {
         try {
           if (sameOrigin(this.responseURL)) recordTraffic(request);
           const matched = matchedResponse();
-          if (!matched) { missedTurn(request); return; }
+          if (!matched) { fail(); return; }
           if (this.responseType === 'json') publishJson(matched, this.response);
           else if (isStream()) stream(matched, true);
           else if (textResponse() && this.getResponseHeader?.('content-type')?.toLowerCase().includes('json')) {
             const body = this.responseText;
             const limit = matched.endpoint.kind === 'unclassified' ? maxUnknownBytes : maxJsonBytes;
             if (body.length <= limit) publishJson(matched, JSON.parse(body));
-          } else missedTurn(request);
-        } catch { missedTurn(request); }
+            else fail();
+          } else fail();
+        } catch { fail(); }
       };
       if (target.endpoint) this.addEventListener('progress', progress);
       this.addEventListener('loadend', finish, { once: true });

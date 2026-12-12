@@ -53,7 +53,18 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   return false;
 });
 
-export function loadExportChat(id, path, signal) {
+export async function loadExportChat(id, path, signal, retrying) {
+  try {
+    return await requestExportTab(id, path, signal);
+  } catch (error) {
+    if (error.name !== 'TimeoutError' || signal.aborted) throw error;
+    // Chrome can stall a background navigation. Retry only that page, once.
+    retrying();
+    return requestExportTab(id, path, signal);
+  }
+}
+
+function requestExportTab(id, path, signal) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const port = chrome.runtime.connect({ name: 'modus-export' });
@@ -70,7 +81,7 @@ export function loadExportChat(id, path, signal) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
-      else if (chat?.error === 'timeout') reject(new Error('ChatGPT took too long to load. Retry when the connection improves.'));
+      else if (chat?.error === 'timeout') reject(new DOMException('ChatGPT did not finish loading the messages. Try again later.', 'TimeoutError'));
       else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));

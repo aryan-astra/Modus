@@ -47,7 +47,7 @@ Activity updates from ChatGPT’s JSON responses and streaming reply events. Ava
 
 ## Export your chats
 
-Open **Activity → Export chat** to export the current chat. To export one or more chats from the sidebar, select their checkboxes and choose **Export**. Modus loads unopened chats one at a time in temporary background tabs and closes those tabs when finished. Your current chat stays open. **Save transcripts** can stay off.
+Open **Activity → Export chat** to export the current chat. To export one or more chats from the sidebar, select their checkboxes and choose **Export**. Modus loads unopened chats one at a time in temporary background tabs and closes those tabs when finished. Your current chat stays open. Modus retries a stalled page once. You can cancel before the file is created. **Save transcripts** can stay off.
 
 | Format | Best for |
 | --- | --- |

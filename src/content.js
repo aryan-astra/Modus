@@ -935,7 +935,9 @@ async function _runExport(format, selected, progress, printWindow, signal, backu
     if (!convo?.messages.length) {
       try {
         if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
-        convo = await loadExportChat(id, path, signal);
+        convo = await loadExportChat(id, path, signal, () => {
+          progress.textContent = `Retrying ${step}\u2026`;
+        });
       } catch (error) {
         signal.throwIfAborted();
         const saved = await exportLog(id).catch(() => null);

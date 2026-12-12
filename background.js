@@ -1,4 +1,7 @@
+import { exportFromTab } from './src/export-tabs.js';
 import { availableUpdate, checkReleaseMessage, fetchReleaseTag, releaseStateKey } from './src/release-updates.js';
+
+chrome.runtime.onConnect.addListener(exportFromTab);
 
 const checkAlarm = 'modus-release-check';
 const checkMinutes = 360;

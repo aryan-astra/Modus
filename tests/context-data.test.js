@@ -37,6 +37,17 @@ describe('observed API metadata', () => {
     assert.equal(identifyResponse({ kind: 'unclassified' }, { data: { account: { plan_type: 'pro' } } }), null);
   });
 
+  it('reads dated project lists without retaining titles or requiring a specific project prefix', () => {
+    const rows = [{ id: 'sample', update_time: 1750100000, title: 'private' }, { id: 'no-date' }];
+    for (const path of ['gizmos/g-example/conversations', 'v3/workspaces/demo/conversations']) {
+      const endpoint = observedEndpoint('/backend-api/' + path, 'GET', origin);
+      for (const payload of [{ items: rows }, { data: { conversations: rows } }, { data: rows }, rows]) {
+        const match = identifyResponse(endpoint, payload);
+        assert.deepEqual(projectResponse(match.endpoint, match.data), [{ id: 'sample', time: 1750100000000 }]);
+      }
+    }
+  });
+
   it('uses explicit conversation envelopes and never attributes the prior reply to a pending user turn', () => {
     const messages = [
       { id: 'r', ...assistant('old', { input_tokens: 500 }) },

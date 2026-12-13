@@ -123,7 +123,7 @@ function summarizeConversation(data, messages, complete) {
     const user = message?.author?.role === 'user' && message.metadata?.is_visually_hidden_from_conversation !== true;
     if (user) foundUser = true;
     // Keep role counts for export readiness. No message text leaves this projection.
-    if ((user || isAssistantReply(message)) && ['text', 'multimodal_text'].includes(message.content?.content_type) &&
+    if ((user || (isAssistantReply(message) && (!message.channel || message.channel === 'final'))) && ['text', 'multimodal_text'].includes(message.content?.content_type) &&
         Array.isArray(message.content.parts) && message.content.parts.some(part => typeof part === 'string' && /\S/.test(part))) {
       textTurns[message.author.role]++;
     }
@@ -142,6 +142,7 @@ function summarizeConversation(data, messages, complete) {
   }
   return {
     ...reply, textTurns,
+    ...(data.page_info?.has_previous_page === true && { olderPages: true }),
     requested: firstText(data, ['default_model_slug', 'model_slug']),
     total: reply?.total ?? contextWindow(data),
     files: complete && reportsAttachments ? count : null,

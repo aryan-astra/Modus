@@ -56,6 +56,8 @@ tr { break-inside: avoid }
 .mono { --ink:#191919; --accent:#212121; --muted:#525252; --rule:#c8c8c8; --shade:#f1f1f1; --paper:white }
 @media screen {
   html { background:#e7e7e7 }
+  html.preview { overflow:hidden; background:var(--paper) }
+  .preview body { max-height:297mm; overflow:hidden; clip-path:inset(0 0 15mm) }
   body { width:210mm; min-height:297mm; padding:var(--pad); margin:0 auto; background:var(--paper) }
   article + article { margin-top:2em }
 }
@@ -130,6 +132,6 @@ export function renderPdf(conversations, { layout = 'digest', mono = false, prev
       messages.length+(messages.length === 1 ? ' message' : ' messages')+'</span><span>Model: '+
       pdfEscape(chat.model || 'Not reported')+'</span>'+saved+'</div></header>'+rows+'</article>';
   }).join('');
-  return '<!doctype html><html class="'+style+(mono?' mono':'')+'"><head><meta charset="utf-8"><title>'+
+  return '<!doctype html><html class="'+style+(mono?' mono':'')+(preview?' preview':'')+'"><head><meta charset="utf-8"><title>'+
     title+'</title><style>'+pdfStyles+'</style></head><body>'+pages+'</body></html>';
 }

@@ -579,6 +579,8 @@ tr { break-inside: avoid }
 .mono { --ink:#191919; --accent:#212121; --muted:#525252; --rule:#c8c8c8; --shade:#f1f1f1; --paper:white }
 @media screen {
   html { background:#e7e7e7 }
+  html.preview { overflow:hidden; background:var(--paper) }
+  .preview body { max-height:297mm; overflow:hidden; clip-path:inset(0 0 15mm) }
   body { width:210mm; min-height:297mm; padding:var(--pad); margin:0 auto; background:var(--paper) }
   article + article { margin-top:2em }
 }
@@ -653,7 +655,7 @@ function renderPdf(conversations, { layout = 'digest', mono = false, preview = f
       messages.length+(messages.length === 1 ? ' message' : ' messages')+'</span><span>Model: '+
       pdfEscape(chat.model || 'Not reported')+'</span>'+saved+'</div></header>'+rows+'</article>';
   }).join('');
-  return '<!doctype html><html class="'+style+(mono?' mono':'')+'"><head><meta charset="utf-8"><title>'+
+  return '<!doctype html><html class="'+style+(mono?' mono':'')+(preview?' preview':'')+'"><head><meta charset="utf-8"><title>'+
     title+'</title><style>'+pdfStyles+'</style></head><body>'+pages+'</body></html>';
 }
 
@@ -2644,7 +2646,7 @@ function _findChatLink(id) {
 const exportFormats = [
   { id: 'md', name: 'Markdown', extension: '.md', icon: 'file', summary: 'Keeps headings, lists and code' },
   { id: 'txt', name: 'Plain text', extension: '.txt', icon: 'rows', summary: 'A readable transcript for any editor' },
-  { id: 'pdf', name: 'PDF', extension: '', icon: 'file', summary: 'Opens a print-ready transcript' },
+  { id: 'pdf', name: 'PDF', extension: '', icon: 'file', summary: 'Choose a layout and preview the first page' },
   { id: 'json', name: 'JSON', extension: '.json', icon: 'code', summary: 'Structured data with message roles' },
   { id: 'ctx', name: 'Context package', extension: '.txt', icon: 'copy', summary: 'One chat, ready to share with another AI' },
 ];
@@ -2670,6 +2672,7 @@ function createPdfOptions(form, multiple) {
   const root = host.attachShadow({ mode:'closed' });
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox','');
+  frame.setAttribute('scrolling', 'no');
   frame.title = 'First page preview';
   frame.tabIndex = -1;
   frame.style.cssText = 'border:0;width:210mm;height:297mm;transform-origin:top left;pointer-events:none;display:block';
@@ -2778,7 +2781,10 @@ function _showExportModal(ids) {
     submitLabel.textContent = buttonText();
   });
   backup.addEventListener('change', () => {
-    if (format.id === 'pdf' && !controller) loadPreview();
+    if (format.id === 'pdf' && !controller) {
+      loadPreview();
+      submitLabel.textContent = buttonText();
+    }
   });
 
   for (const option of exportFormats.filter(item => item.id !== 'ctx' || ids.length === 1)) {

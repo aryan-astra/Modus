@@ -787,3 +787,26 @@ it('groups nested native chat rows across spacers and collapses the whole date r
   headings[0].click();
   assert.equal(nav.querySelectorAll('.cgpt-dg-hidden').length,0);
 });
+
+it('compacts Pro tools including split Space rows and keeps the native menu and pinned chats separate', async t => {
+  const { dom, window, listeners } = fakePage('/');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  document.body.innerHTML = '<nav aria-label="Chat history"><button>New chat</button><ul>' +
+    '<li><button>Dot</button></li><li><a href="/spaces">Space</a><button>Create in Space</button></li>' +
+    '<li><a href="/plugins">Plugins</a></li><li><button>Notion</button></li>' +
+    '<li><button data-sidebar-destination><svg></svg>Canvas</button></li>' +
+    '<li><button aria-haspopup="menu"><svg></svg>More</button></li></ul>' +
+    '<h2>Pinned</h2><a href="/c/example">Dot</a><button aria-haspopup="menu"><svg></svg>More</button></nav><main></main>';
+  const native = document.querySelector('[aria-haspopup]');
+  native.onclick = () => native.setAttribute('aria-expanded', 'true');
+  window.eval(content);
+  const grid = await waitFor(() => document.querySelector('#cgpt-icon-grid'));
+  assert.deepEqual([...grid.children].map(b => b.title), ['Dot','Space','Create in Space','Plugins','Notion','Canvas','More']);
+  assert.equal(grid.querySelectorAll('svg').length, 7);
+  grid.lastChild.click();
+  await waitFor(() => grid.lastChild.getAttribute('aria-expanded') === 'true');
+  assert.equal(document.querySelector('h2 ~ [data-cgpt-grid-hidden]'), null);
+  listeners[0]({ compactSidebar: { newValue: false } }, 'local');
+  assert.equal(document.querySelector('[data-cgpt-explore-source], [data-cgpt-grid-hidden]'), null);
+});

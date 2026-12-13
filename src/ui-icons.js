@@ -17,6 +17,11 @@ export const modusIcons = {
   check: '<path d="m5 12 4 4 10-10"/>',
   chevron: '<path d="m8 10 4 4 4-4"/>',
   pulse: '<path d="M13 2 5 13h6l-1 9 9-12h-6l1-8Z"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  dot: '<circle cx="12" cy="12" r="9"/><path d="M9 11v2m6-2v2"/>',
+  space: '<path d="M6 7V4l14 2-2 13-3-.5M3 8l13-1-1 13-11 1Z"/>',
+  notion: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 17V7l8 10V7"/>',
+  more: '<circle cx="7" cy="7" r="3.4"/><circle cx="17" cy="7" r="3.4"/><circle cx="7" cy="17" r="3.4"/><circle cx="17" cy="17" r="3.4"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m-3-11h.01M6 13h.01"/>',
 };
 

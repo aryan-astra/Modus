@@ -137,19 +137,40 @@ function requestExportTab(id, path, signal, markdown, progress) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const port = chrome.runtime.connect({ name: 'modus-export' });
-    const abort = () => {
+    // If the service worker is suspended, its own timeout may never fire.
+    let timer, done = false;
+    function stop() {
+      done = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
       port.disconnect();
+    }
+    function watchdog() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        stop();
+        reject(new DOMException('Export worker stopped responding', 'NetworkError'));
+      }, 18000);
+    }
+    const abort = () => {
+      stop();
       reject(signal.reason);
     };
     signal.addEventListener('abort', abort, { once: true });
     port.onDisconnect.addListener(() => {
+      const reason = chrome.runtime.lastError?.message;
+      if (done) return;
+      clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      reject(new DOMException(chrome.runtime.lastError?.message || 'Export disconnected', 'NetworkError'));
+      reject(new DOMException(reason || 'Export disconnected', 'NetworkError'));
     });
     port.onMessage.addListener(chat => {
-      if (chat?.pending) return progress(chat.count);
-      signal.removeEventListener('abort', abort);
-      port.disconnect();
+      if (done) return;
+      if (chat?.pending) {
+        watchdog();
+        return progress(chat.count);
+      }
+      stop();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
       else if (chat?.error === 'incomplete') reject(new DOMException('Chat stopped rendering in the background', 'NetworkError'));
       else if (chat?.error === 'unavailable') reject(new DOMException('Export tab unavailable', 'NetworkError'));
@@ -158,7 +179,12 @@ function requestExportTab(id, path, signal, markdown, progress) {
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));
     });
-    port.postMessage({ id, path, markdown });
+    watchdog();
+    try { port.postMessage({ id, path, markdown }); }
+    catch {
+      stop();
+      reject(new DOMException('Export disconnected', 'NetworkError'));
+    }
   });
 }
 

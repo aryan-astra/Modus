@@ -356,3 +356,27 @@ it('assembles overlapping virtual windows once in order, including late previous
   assert.equal(window.location.pathname, '/c/current');
   assert.equal(window.document.querySelector('iframe'), null);
 });
+
+it('recovers a silent worker and exports a large transcript without clipping either end', async t => {
+  const { select, window, downloaded } = await exportPage(t, { format: 'txt' });
+  const timeout = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 18000 ? 10 : ms, ...args);
+  let disconnected = false;
+  window.chrome.runtime.connect = () => ({
+    onMessage: event(), onDisconnect: event(), postMessage() {}, disconnect() { disconnected = true; },
+  });
+  select('other');
+  const frame = await until(() => window.document.querySelector('iframe'));
+  assert.equal(disconnected, true);
+  const doc = frame.contentDocument;
+  doc.open();
+  const turns = Array.from({ length: 500 }, (_, i) =>
+    '<div data-message-role="user">Question ' + i + '</div><div data-message-role="assistant">Answer ' + i + ' ' + 'x'.repeat(2048) + '</div>');
+  doc.write('<main>' + turns.join('') + '</main>');
+  doc.close();
+  await until(() => downloaded.length);
+  const text = await downloaded[0].text();
+  assert.equal(text.match(/\[USER\]/g).length, 500);
+  assert.equal(text.match(/\[ASSISTANT\]/g).length, 500);
+  assert.ok(text.indexOf('Question 0') >= 0 && text.indexOf('Answer 499') > text.indexOf('Question 0'));
+});

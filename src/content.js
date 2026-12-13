@@ -559,7 +559,7 @@ let compactSources = [];
 const menuObservers = new Set();
 
 function _sidebarRow(element) {
-  return element.closest('li') || element;
+  return element.closest('li, [role="listitem"]') || element;
 }
 
 function _clearCompactSidebar() {
@@ -659,25 +659,24 @@ function setupCompactSidebar() {
     if (!name || seen.has(name)) continue;
     if (['more', 'dot', 'space', 'notion'].includes(name) && !aboveHistory) continue;
     if (name === 'more' && (!glyph || !native.hasAttribute('aria-haspopup'))) continue;
-    const menu = name === 'explore' || native.getAttribute('aria-haspopup') === 'menu';
+    const menu = name === 'explore' || native.matches('[aria-haspopup="menu"], [aria-haspopup="true"]');
     if (!menu && native.matches('[aria-haspopup]:not([aria-haspopup="false"])')) continue;
     const row = _sidebarRow(native);
-    if (row !== native && row.querySelectorAll('a, button').length !== 1 &&
+    if (row !== native && row.querySelectorAll('a, button, [role="button"]').length > 1 &&
         !(name === 'space' && row.querySelectorAll('a').length === 1 && native.matches('a'))) continue;
     if (!native.getClientRects().length && row.dataset.cgptGridHidden !== '1') continue;
     const previous = compactSources.find(source => source.native === native);
-    if (name === 'space' && row !== native) {
-      const create = row.querySelector('button');
-      if (create && !/^create in space$/i.test((create.getAttribute('aria-label') || create.textContent).trim())) continue;
-    }
+    const create = name === 'space' && native !== row && row.querySelector('button');
+    if (create && (row.querySelectorAll('button').length > 1 ||
+        !/^create in space$/i.test((create.getAttribute('aria-label') || create.textContent).trim()))) continue;
     seen.add(name);
-    sources.push({ native, row, name, label, menu, tabindex: previous ? previous.tabindex : native.getAttribute('tabindex'),
+    sources.push({ native, row, name, label, menu, create, tabindex: previous ? previous.tabindex : native.getAttribute('tabindex'),
       ariaHidden: previous ? previous.ariaHidden : native.getAttribute('aria-hidden') });
   }
 
   const grid = document.getElementById('cgpt-icon-grid');
   if (grid?.isConnected && sources.length === compactSources.length &&
-      sources.every((source, i) => ['native', 'row', 'name', 'label', 'menu'].every(k => source[k] === compactSources[i][k]))) return;
+      sources.every((source, i) => ['native', 'row', 'name', 'label', 'menu', 'create'].every(k => source[k] === compactSources[i][k]))) return;
   _clearCompactSidebar();
   const first = sources[0]?.row;
   if (!first) return;
@@ -685,7 +684,7 @@ function setupCompactSidebar() {
   const group = document.createElement(first.matches('li') ? 'li' : 'div');
   group.id = 'cgpt-icon-grid';
   group.setAttribute('aria-label', 'ChatGPT shortcuts');
-  for (const { native, name, label, row, menu } of sources) {
+  for (const { native, name, label, row, menu, create } of sources) {
     const [short, icon] = compactItems[name] || [label];
     const button = document.createElement('button');
     button.type = 'button';
@@ -713,7 +712,6 @@ function setupCompactSidebar() {
       button.addEventListener('click', () => { if (native.isConnected) native.click(); });
     }
     group.append(button);
-    const create = name === 'space' && native !== row && row.querySelector('button');
     if (create) {
       const plus = document.createElement('button');
       plus.type = 'button';

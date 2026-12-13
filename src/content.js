@@ -967,7 +967,8 @@ async function _runExport(format, selected, progress, signal, backup) {
   const convos = [];
   const allowSaved = backup.querySelector('input').checked;
   const current = _chatIdFromPath();
-  const openChat = selected.some(chat => chat.id === current) ? readTranscript() : null;
+  const markdown = format !== 'txt' && format !== 'ctx';
+  const openChat = selected.some(chat => chat.id === current) ? readTranscript(markdown) : null;
   for (const [index, { id, path }] of selected.entries()) {
     signal.throwIfAborted();
     const step = `chat ${index + 1} of ${selected.length}`;
@@ -978,6 +979,8 @@ async function _runExport(format, selected, progress, signal, backup) {
         if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
         convo = await loadExportChat(id, path, signal, () => {
           progress.textContent = `Retrying ${step}\u2026`;
+        }, markdown, count => {
+          progress.textContent = 'Reading ' + step + ' (' + count + ' messages)';
         });
       } catch (error) {
         signal.throwIfAborted();

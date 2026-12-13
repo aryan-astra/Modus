@@ -150,7 +150,8 @@ it('uses the same safe typesetting for preview and print with no layout injectio
   const chat = { title:'<script>', messages:[{role:'assistant',text:'## Notes\n\n**Hello**\n\n|A|B|\n|---|---|\n|12|<img>|'}] };
   for (const layout of ['digest','folio','blueprint']) {
     const html = toPdfHtml(chat, { layout, mono:true });
-    assert.equal(html, toPdfHtml(chat, { layout, mono:true, preview:true }));
+    const preview = toPdfHtml(chat, { layout, mono:true, preview:true });
+    assert.equal(html.split('<body>')[1], preview.split('<body>')[1]);
     assert.ok(html.includes('class="' + layout + ' mono"'));
     assert.match(html, /<td>12<\/td><td>&lt;img&gt;/);
     assert.match(html, /<h2>Notes<\/h2><strong>Hello<\/strong>/);

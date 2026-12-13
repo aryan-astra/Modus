@@ -380,3 +380,58 @@ it('recovers a silent worker and exports a large transcript without clipping eit
   assert.equal(text.match(/\[ASSISTANT\]/g).length, 500);
   assert.ok(text.indexOf('Question 0') >= 0 && text.indexOf('Answer 499') > text.indexOf('Question 0'));
 });
+
+it('requires a batch choice and reuses the first page across layout and color changes', async t => {
+  const { select, window, created } = await exportPage(t, { format:'pdf' });
+  const views = [];
+  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  const sheet = select('other','current');
+  const form = sheet.querySelector('form');
+  assert.equal(form.elements.layout.value, 'digest');
+  assert.equal(form.elements.batch.value, '');
+  assert.equal(form.checkValidity(), false);
+  await until(() => sheet.textContent.includes('First page'));
+  assert.equal(views.length, 0);
+  sheet.querySelector('[value=folio]').click();
+  sheet.querySelector('[name=mono]').click();
+  sheet.querySelector('[value=combined]').click();
+  sheet.querySelector('[type=submit]').click();
+  await until(() => views.length);
+  assert.equal(created.length, 1);
+  assert.match(views[0], /class="folio mono"/);
+  assert.match(views[0], /Fresh other[\s\S]*Original page/);
+  assert.equal(views[0].match(/<article>/g).length, 2);
+});
+
+it('opens a separate print view for each chat only after the corresponding click', async t => {
+  const { select, window, created } = await exportPage(t, { format:'pdf' });
+  const views = [];
+  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  const sheet = select('current','third');
+  sheet.querySelector('[value=blueprint]').click();
+  sheet.querySelector('[value=separate]').click();
+  const submit = sheet.querySelector('[type=submit]');
+  submit.click();
+  await until(() => sheet.textContent.includes('First page / Chat 2'));
+  assert.equal(views.length, 1);
+  assert.match(views[0], /Original page/);
+  assert.doesNotMatch(views[0], /Fresh third/);
+  submit.click();
+  await until(() => !sheet.isConnected);
+  assert.equal(views.length, 2);
+  assert.match(views[1], /class="blueprint"/);
+  assert.match(views[1], /Fresh third/);
+  assert.doesNotMatch(views[1], /Original page/);
+  assert.equal(created.length, 1);
+});
+
+it('aborts the preview when switching to another format and clears PDF requirements', async t => {
+  const { select, created, closed, downloaded } = await exportPage(t, { format:'pdf' });
+  const sheet = select('other','current');
+  await until(() => created.length);
+  sheet.querySelector('[value=txt]').click();
+  await until(() => closed.length);
+  assert.equal(sheet.querySelector('.cgpt-pdf').hidden, true);
+  assert.equal(sheet.querySelector('form').checkValidity(), true);
+  assert.equal(downloaded.length, 0);
+});

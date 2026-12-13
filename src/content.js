@@ -886,7 +886,7 @@ function _showExportModal(ids) {
   const submit = dialog.querySelector('[type="submit"]');
   const close = dialog.querySelector('.cgpt-export-close');
   const backup = dialog.querySelector('.cgpt-use-saved');
-  let controller;
+  let controller, preparedPdf;
   const submitLabel = submit.querySelector('span');
   let format = exportFormats[0];
   for (const option of exportFormats.filter(item => item.id !== 'ctx' || ids.length === 1)) {
@@ -901,8 +901,9 @@ function _showExportModal(ids) {
     const radio = label.querySelector('input');
     radio.checked = option === format;
     radio.addEventListener('change', () => {
+      preparedPdf = null;
       format = option;
-      submitLabel.textContent = option.id === 'pdf' ? 'Open print view' : `Download ${option.extension}`;
+      submitLabel.textContent = option.id === 'pdf' ? 'Prepare PDF' : `Download ${option.extension}`;
       state.hidden = true;
     });
     list.append(label);
@@ -922,21 +923,23 @@ function _showExportModal(ids) {
     if (submit.disabled || !event.isTrusted) return;
     controller = new AbortController();
     const buttonTitle = submitLabel.textContent;
-    let printWindow;
     try {
-      if (format.id === 'pdf') {
-        printWindow = window.open('', '_blank', 'width=940,height=720');
-        if (!printWindow) throw new Error('Allow pop-ups to open the print view.');
-      }
       submit.disabled = fields.disabled = true;
       close.setAttribute('aria-label', 'Cancel export');
       submitLabel.textContent = 'Preparing export';
       state.hidden = false;
       state.classList.remove('cgpt-export-error');
-      await _runExport(format.id, selected, state, printWindow, controller.signal, backup);
+      if (!preparedPdf) {
+        preparedPdf = await _runExport(format.id, selected, state, controller.signal, backup);
+        if (controller.signal.aborted) return;
+        if (preparedPdf && navigator.userActivation?.isActive === false) {
+          state.textContent = 'PDF ready. Open the print view and choose Save as PDF.';
+          return;
+        }
+      }
+      if (preparedPdf) printHtml(preparedPdf);
       dialog.close();
     } catch (error) {
-      printWindow?.close();
       if (controller.signal.aborted) return;
       state.textContent = error.message;
       state.hidden = false;
@@ -945,7 +948,7 @@ function _showExportModal(ids) {
       controller = null;
       submit.disabled = fields.disabled = false;
       close.setAttribute('aria-label', 'Close export');
-      submitLabel.textContent = buttonTitle;
+      submitLabel.textContent = preparedPdf ? 'Open print view' : buttonTitle;
     }
   });
   (document.fullscreenElement || document.body).append(dialog);
@@ -959,7 +962,7 @@ function exportCurrentChat() {
   if (id) _showExportModal([id]);
 }
 
-async function _runExport(format, selected, progress, printWindow, signal, backup) {
+async function _runExport(format, selected, progress, signal, backup) {
   if (!_extCtxOk()) throw new Error('Refresh ChatGPT and try again.');
   const convos = [];
   const allowSaved = backup.querySelector('input').checked;
@@ -997,7 +1000,7 @@ async function _runExport(format, selected, progress, printWindow, signal, backu
   if (format==='txt')  downloadBlob(toPlainText(convos), `${base}.txt`, 'text/plain');
   if (format==='json') downloadBlob(toJSON(convos), `${base}.json`, 'application/json');
   if (format==='ctx')  downloadBlob(toContextPackage(convos[0]), `${base}_context.txt`, 'text/plain');
-  if (format==='pdf')  printHtml(toPdfHtml(convos), printWindow);
+  if (format==='pdf')  return toPdfHtml(convos);
 }
 
 // Batch sidebar and conversation updates on native DOM changes.

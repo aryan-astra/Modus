@@ -291,3 +291,17 @@ for (const format of ['md', 'txt', 'ctx', 'json', 'pdf']) {
     }
   });
 }
+
+it('waits for PDF content and reuses it on a fresh click after user activation expires', async t => {
+  const { select, window, created } = await exportPage(t, { format: 'pdf' });
+  Object.defineProperty(window.navigator, 'userActivation', { value: { isActive: false } });
+  const views = [];
+  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  const sheet = select('other');
+  await until(() => sheet.textContent.includes('PDF ready'));
+  assert.equal(views.length, 0);
+  sheet.querySelector('[type=submit]').click();
+  await until(() => views.length);
+  assert.match(views[0], /Fresh other/);
+  assert.equal(created.length, 1);
+});

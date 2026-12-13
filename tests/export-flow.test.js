@@ -435,3 +435,33 @@ it('aborts the preview when switching to another format and clears PDF requireme
   assert.equal(sheet.querySelector('form').checkValidity(), true);
   assert.equal(downloaded.length, 0);
 });
+
+it('loads the full sidebar batch before submit while keeping the first preview in place', async t => {
+  const { select, window, created, closed } = await exportPage(t, { format:'pdf' });
+  const views = [];
+  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  const sheet = select('third','other','current');
+  await until(() => sheet.textContent.includes('First page / Chat 1'));
+  await until(() => created.length === 1);
+  sheet.querySelector('[value=blueprint]').click();
+  sheet.querySelector('[name=mono]').click();
+  await until(() => closed.length === 2);
+  assert.deepEqual(created, [origin + '/g/g-one/c/other', origin + '/c/third']);
+  assert.equal(views.length, 0);
+  assert.equal(sheet.querySelector('.cgpt-pdf-caption').textContent, 'First page / Chat 1');
+  sheet.querySelector('[value=combined]').click();
+  sheet.querySelector('[type=submit]').click();
+  await until(() => views.length);
+  assert.match(views[0], /Original page[\s\S]*Fresh other[\s\S]*Fresh third/);
+  assert.equal(created.length, 2);
+});
+
+it('cancels the active PDF reader and never starts a queued chat after closing', async t => {
+  const { select, created, closed } = await exportPage(t, { format:'pdf' });
+  const sheet = select('current','other','third');
+  await until(() => created.length);
+  sheet.querySelector('.cgpt-export-close').click();
+  await until(() => closed.length);
+  await delay(80);
+  assert.equal(created.length, 1);
+});

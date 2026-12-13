@@ -2750,7 +2750,7 @@ function _showExportModal(ids) {
   const submitLabel = submit.querySelector('span');
   let format = exportFormats[0];
   const pdf = createPdfOptions(form, selected.length > 1);
-  let previewController, previewTask, firstChat, readyChats, index = 0;
+  let previewController, jobs, loaded, previewChat, readyChats, index = 0;
   const separate = () => form.elements.batch?.value === 'separate';
   const buttonText = () => {
     if (format.id !== 'pdf') return 'Download ' + format.extension;
@@ -2759,32 +2759,52 @@ function _showExportModal(ids) {
   };
   function resetPreview() {
     previewController?.abort();
-    previewTask = firstChat = readyChats = null;
+    jobs = loaded = previewChat = readyChats = null;
+  }
+  function showPage(chat) {
+    previewChat = chat;
+    pdf.preview(chat, index);
   }
   function loadPreview() {
     resetPreview();
     const { signal } = previewController = new AbortController();
-    pdf.preview(null, index);
+    showPage(null);
     state.classList.remove('cgpt-export-error');
     state.hidden = false;
-    previewTask = readExportChat(pdfSelection[index], index, selected.length, state, signal, backup, true)
-      .then(chat => {
+    loaded = [];
+    jobs = [];
+    // One active helper, one promise per chat. Printing joins the same work
+    // even if the user picks a layout or changes the batch mode mid-load.
+    let tail = Promise.resolve();
+    for (let i = index; i < pdfSelection.length; i++) {
+      jobs[i] = tail = tail.then(async () => {
         if (signal.aborted) return;
-        firstChat = chat;
-        pdf.preview(chat, index);
-        if (!controller) state.hidden = true;
-      }).catch(error => {
-        if (signal.aborted) return;
-        previewTask = null;
-        form.querySelector('.cgpt-pdf-caption').textContent = 'Preview unavailable';
-        state.hidden = false;
-        state.textContent = error.message;
-        state.classList.add('cgpt-export-error');
-        return error;
+        try {
+          const chat = await readExportChat(pdfSelection[i], i, selected.length, state, signal, backup, true,
+            page => { if (!signal.aborted && i === index) showPage(page); });
+          if (signal.aborted) return;
+          loaded[i] = chat;
+          if (i === index) showPage(chat);
+          return { chat };
+        } catch (error) {
+          if (signal.aborted) return;
+          if (i === index && !previewChat) form.querySelector('.cgpt-pdf-caption').textContent = 'Preview unavailable';
+          return { error };
+        }
       });
+    }
+    Promise.all(jobs.slice(index)).then(results => {
+      if (signal.aborted || controller) return;
+      const failed = results.find(result => result?.error);
+      state.hidden = !failed;
+      if (failed) {
+        state.textContent = failed.error.message;
+        state.classList.add('cgpt-export-error');
+      }
+    });
   }
-  pdf.panel.addEventListener('change', () => {
-    if (firstChat) pdf.preview(firstChat, index);
+  pdf.panel.addEventListener('change', event => {
+    if (previewChat && event.target.name !== 'batch') pdf.preview(previewChat, index);
     if (readyChats && readyChats.length !== (separate() ? 1 : selected.length)) readyChats = null;
     submitLabel.textContent = buttonText();
   });
@@ -2850,12 +2870,15 @@ function _showExportModal(ids) {
         return;
       }
       if (!readyChats) {
-        if (!previewTask) loadPreview();
-        const error = await previewTask;
+        if (!jobs) loadPreview();
+        const results = await Promise.all(separate() ? [jobs[index]] : jobs);
         signal.throwIfAborted();
-        if (error) throw error;
-        readyChats = separate() ? [firstChat] : await readSelection(pdfSelection, 'pdf', state, signal, backup, firstChat);
-        signal.throwIfAborted();
+        const failure = results.find(result => result.error);
+        if (failure) {
+          jobs = null;
+          throw failure.error;
+        }
+        readyChats = results.map(result => result.chat);
         if (navigator.userActivation?.isActive === false) {
           state.textContent = 'PDF ready. Open the print view and choose Save as PDF.';
           return;
@@ -2876,7 +2899,12 @@ function _showExportModal(ids) {
       controller = null;
       submit.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = false;
       close.setAttribute('aria-label', 'Close export');
-      if (advance) loadPreview();
+      if (advance) {
+        readyChats = null;
+        showPage(loaded[index]);
+        state.hidden = Boolean(loaded[index]);
+        if (!state.hidden) state.textContent = 'Loading chat ' + (index + 1) + ' of ' + selected.length + '...';
+      }
       submitLabel.textContent = buttonText();
     }
   });
@@ -2920,10 +2948,10 @@ async function readExportChat({ id, path }, index, total, progress, signal, back
   return convo;
 }
 
-async function readSelection(selected, format, progress, signal, backup, firstChat) {
-  const convos = firstChat ? [firstChat] : [];
+async function readSelection(selected, format, progress, signal, backup) {
+  const convos = [];
   const markdown = format !== 'txt' && format !== 'ctx';
-  for (let i = convos.length; i < selected.length; i++) {
+  for (let i = 0; i < selected.length; i++) {
     convos.push(await readExportChat(selected[i], i, selected.length, progress, signal, backup, markdown));
   }
   signal.throwIfAborted();

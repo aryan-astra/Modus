@@ -153,13 +153,23 @@ it('cancels the helper and never downloads partial results', async t => {
 });
 
 it('requires explicit confirmation before using a saved copy after a failed live read', async t => {
-  const { select, downloaded } = await exportPage(t, { unavailable: true });
+  const { select, window, downloaded } = await exportPage(t, { unavailable: true });
+  // An inaccessible chat may redirect to a different conversation. Refuse it.
+  const redirect = async () => {
+    const frame = await until(() => window.document.querySelector('iframe'));
+    frame.contentWindow.history.replaceState({}, '', '/c/wrong');
+    frame.contentDocument.open();
+    frame.contentDocument.write('<main><div data-message-role="assistant">Wrong chat</div></main>');
+    frame.contentDocument.close();
+  };
   const sheet = select('other');
+  await redirect();
   await until(() => sheet.querySelector('.cgpt-export-error'));
   assert.equal(downloaded.length, 0);
   assert.equal(sheet.querySelector('.cgpt-use-saved').hidden, false);
   sheet.querySelector('.cgpt-use-saved input').click();
   sheet.querySelector('[type=submit]').click();
+  await redirect();
   await until(() => downloaded.length);
   const [chat] = JSON.parse(await downloaded[0].text()).conversations;
   assert.equal(chat.source, 'Saved transcript');
@@ -236,7 +246,8 @@ it('recovers a disconnected export port with sequential, chat-scoped frames', as
     assert.equal(doc.querySelectorAll('iframe').length, 1);
     const inner = frame.contentDocument;
     inner.open();
-    inner.write('<main><div data-message-role="user">Question</div><div data-message-role="assistant">' + path + '</div></main>');
+    inner.write('<main><section data-virtualized-turn><div data-chatgpt-search-unit-key="1:user"><div data-user-message-bubble>Question</div></div>' +
+      '<div data-chatgpt-search-unit-key="2:assistant"><div data-response-body>' + path + '</div></div></section></main>');
     inner.close();
     assert.equal(window.location.pathname, '/c/current');
   }

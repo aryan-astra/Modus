@@ -2649,6 +2649,50 @@ const exportFormats = [
   { id: 'ctx', name: 'Context package', extension: '.txt', icon: 'copy', summary: 'One chat, ready to share with another AI' },
 ];
 
+function createPdfOptions(form, multiple) {
+  const panel = form.querySelector('.cgpt-pdf');
+  const host = form.querySelector('.cgpt-pdf-page');
+  const caption = form.querySelector('.cgpt-pdf-caption');
+  const layouts = [
+    ['digest', 'Digest', 'Compact'],
+    ['folio', 'Folio', 'Editorial'],
+    ['blueprint', 'Blueprint', 'Technical'],
+  ];
+  panel.innerHTML = '<legend>PDF layout</legend><div class="cgpt-layouts">' + layouts.map(([id, name, hint], index) =>
+    '<label><input type="radio" name="layout" value="'+id+'" '+(index ? '' : 'checked')+'>'+
+    '<span class="cgpt-specimen '+id+'" aria-hidden="true">Aa</span><strong>'+name+'</strong><small>'+hint+'</small></label>'
+  ).join('')+'</div><label class="cgpt-pdf-mono"><input type="checkbox" name="mono">Black and white</label>'+
+    (multiple ? '<fieldset class="cgpt-pdf-split"><legend>Save selected chats as</legend>'+
+      '<label><input type="radio" name="batch" value="combined" required disabled>One PDF</label>'+
+      '<label><input type="radio" name="batch" value="separate" required disabled>Separate PDFs</label></fieldset>' : '');
+  const options = () => ({ layout: form.elements.layout.value, mono: form.elements.mono.checked });
+  // Keep transcript markup out of the surrounding page and disable scripts.
+  const root = host.attachShadow({ mode:'closed' });
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox','');
+  frame.title = 'First page preview';
+  frame.tabIndex = -1;
+  frame.style.cssText = 'border:0;width:210mm;height:297mm;transform-origin:top left;pointer-events:none;display:block';
+  const resize = () => { frame.style.transform = 'scale(' + host.clientWidth / 794 + ')'; };
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+  observer?.observe(host);
+  function show(active) {
+    panel.hidden = !active;
+    host.parentElement.hidden = !active;
+    form.classList.toggle('cgpt-pdf-active', active);
+    for (const input of panel.querySelectorAll('[name=batch]')) input.disabled = !active;
+    if (!active) frame.remove();
+  }
+  function preview(chat, index) {
+    caption.textContent = chat ? 'First page' + (multiple ? ' / Chat ' + (index + 1) : '') : 'Loading preview...';
+    if (!chat) { frame.remove(); return; }
+    frame.srcdoc = toPdfHtml(chat, { ...options(), preview:true });
+    if (!frame.isConnected) root.append(frame);
+    resize();
+  }
+  return { panel, options, show, preview, destroy: () => observer?.disconnect() };
+}
+
 function _showExportModal(ids) {
   if (!ids.length || document.getElementById('cgpt-export-sheet')) return;
   const focus = document.activeElement;
@@ -2672,6 +2716,11 @@ function _showExportModal(ids) {
         <legend>File format</legend>
         <div class="cgpt-export-formats"></div>
       </fieldset>
+      <fieldset hidden class="cgpt-pdf"></fieldset>
+      <div hidden class="cgpt-pdf-view">
+        <div class="cgpt-pdf-page"></div>
+        <span class="cgpt-pdf-caption"></span>
+      </div>
       <footer class="cgpt-export-footer">
         <p role="status" class="cgpt-export-status" hidden></p>
         <label class="cgpt-use-saved" hidden><input type="checkbox"> Allow saved copies for unavailable chats</label>
@@ -2686,9 +2735,52 @@ function _showExportModal(ids) {
   const submit = dialog.querySelector('[type="submit"]');
   const close = dialog.querySelector('.cgpt-export-close');
   const backup = dialog.querySelector('.cgpt-use-saved');
-  let controller, preparedPdf;
+  let controller;
   const submitLabel = submit.querySelector('span');
   let format = exportFormats[0];
+  const pdf = createPdfOptions(form, selected.length > 1);
+  let previewController, previewTask, firstChat, readyChats, index = 0;
+  const separate = () => form.elements.batch?.value === 'separate';
+  const buttonText = () => {
+    if (format.id !== 'pdf') return 'Download ' + format.extension;
+    if (separate()) return 'Print PDF ' + (index + 1) + ' of ' + selected.length;
+    return readyChats ? 'Open print view' : 'Prepare PDF';
+  };
+  function resetPreview() {
+    previewController?.abort();
+    previewTask = firstChat = readyChats = null;
+  }
+  function loadPreview() {
+    resetPreview();
+    const { signal } = previewController = new AbortController();
+    pdf.preview(null, index);
+    state.classList.remove('cgpt-export-error');
+    state.hidden = false;
+    previewTask = readExportChat(selected[index], index, selected.length, state, signal, backup, true)
+      .then(chat => {
+        if (signal.aborted) return;
+        firstChat = chat;
+        pdf.preview(chat, index);
+        if (!controller) state.hidden = true;
+      }).catch(error => {
+        if (signal.aborted) return;
+        previewTask = null;
+        form.querySelector('.cgpt-pdf-caption').textContent = 'Preview unavailable';
+        state.hidden = false;
+        state.textContent = error.message;
+        state.classList.add('cgpt-export-error');
+        return error;
+      });
+  }
+  pdf.panel.addEventListener('change', () => {
+    if (firstChat) pdf.preview(firstChat, index);
+    if (readyChats && readyChats.length !== (separate() ? 1 : selected.length)) readyChats = null;
+    submitLabel.textContent = buttonText();
+  });
+  backup.addEventListener('change', () => {
+    if (format.id === 'pdf' && !controller) loadPreview();
+  });
+
   for (const option of exportFormats.filter(item => item.id !== 'ctx' || ids.length === 1)) {
     const label = document.createElement('label');
     label.className = 'cgpt-format-option';
@@ -2701,10 +2793,15 @@ function _showExportModal(ids) {
     const radio = label.querySelector('input');
     radio.checked = option === format;
     radio.addEventListener('change', () => {
-      preparedPdf = null;
+      resetPreview();
       format = option;
-      submitLabel.textContent = option.id === 'pdf' ? 'Prepare PDF' : `Download ${option.extension}`;
+      index = 0;
+      const split = form.querySelector('.cgpt-pdf-split');
+      if (split) split.disabled = false;
+      pdf.show(option.id === 'pdf');
+      submitLabel.textContent = buttonText();
       state.hidden = true;
+      if (option.id === 'pdf') loadPreview();
     });
     list.append(label);
   }
@@ -2714,6 +2811,8 @@ function _showExportModal(ids) {
   });
   dialog.addEventListener('close', () => {
     controller?.abort();
+    resetPreview();
+    pdf.destroy();
     dialog.remove();
     previousFocus?.focus({ preventScroll: true });
   }, { once: true });
@@ -2722,33 +2821,49 @@ function _showExportModal(ids) {
     event.preventDefault();
     if (submit.disabled || !event.isTrusted) return;
     controller = new AbortController();
-    const buttonTitle = submitLabel.textContent;
+    const { signal } = controller;
+    let advance = false;
     try {
-      submit.disabled = fields.disabled = true;
+      submit.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = true;
       close.setAttribute('aria-label', 'Cancel export');
       submitLabel.textContent = 'Preparing export';
       state.hidden = false;
       state.classList.remove('cgpt-export-error');
-      if (!preparedPdf) {
-        preparedPdf = await _runExport(format.id, selected, state, controller.signal, backup);
-        if (controller.signal.aborted) return;
-        if (preparedPdf && navigator.userActivation?.isActive === false) {
+      if (format.id !== 'pdf') {
+        const convos = await readSelection(selected, format.id, state, signal, backup);
+        downloadSelection(format.id, convos);
+        dialog.close();
+        return;
+      }
+      if (!readyChats) {
+        if (!previewTask) loadPreview();
+        const error = await previewTask;
+        signal.throwIfAborted();
+        if (error) throw error;
+        readyChats = separate() ? [firstChat] : await readSelection(selected, 'pdf', state, signal, backup, firstChat);
+        signal.throwIfAborted();
+        if (navigator.userActivation?.isActive === false) {
           state.textContent = 'PDF ready. Open the print view and choose Save as PDF.';
           return;
         }
       }
-      if (preparedPdf) printHtml(preparedPdf);
-      dialog.close();
+      printHtml(toPdfHtml(readyChats, pdf.options()));
+      if (separate() && index + 1 < selected.length) {
+        index++;
+        advance = true;
+        form.querySelector('.cgpt-pdf-split').disabled = true;
+      } else dialog.close();
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       state.textContent = error.message;
       state.hidden = false;
       state.classList.add('cgpt-export-error');
     } finally {
       controller = null;
-      submit.disabled = fields.disabled = false;
+      submit.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = false;
       close.setAttribute('aria-label', 'Close export');
-      submitLabel.textContent = preparedPdf ? 'Open print view' : buttonTitle;
+      if (advance) loadPreview();
+      submitLabel.textContent = buttonText();
     }
   });
   (document.fullscreenElement || document.body).append(dialog);
@@ -2762,39 +2877,46 @@ function exportCurrentChat() {
   if (id) _showExportModal([id]);
 }
 
-async function _runExport(format, selected, progress, signal, backup) {
+async function readExportChat({ id, path }, index, total, progress, signal, backup, markdown) {
+  signal.throwIfAborted();
   if (!_extCtxOk()) throw new Error('Refresh ChatGPT and try again.');
-  const convos = [];
-  const allowSaved = backup.querySelector('input').checked;
-  const current = _chatIdFromPath();
-  const markdown = format !== 'txt' && format !== 'ctx';
-  const openChat = selected.some(chat => chat.id === current) ? readTranscript(markdown) : null;
-  for (const [index, { id, path }] of selected.entries()) {
-    signal.throwIfAborted();
-    const step = `chat ${index + 1} of ${selected.length}`;
-    progress.textContent = `Loading ${step}…`;
-    let convo = openChat?.chatId === id ? openChat : null;
-    if (!convo?.messages.length) {
-      try {
-        if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
-        convo = await loadExportChat(id, path, signal, () => {
-          progress.textContent = `Retrying ${step}\u2026`;
-        }, markdown, count => {
-          progress.textContent = 'Reading ' + step + ' (' + count + ' messages)';
-        });
-      } catch (error) {
-        signal.throwIfAborted();
-        const saved = await exportLog(id).catch(() => null);
-        if (saved?.messages.length) backup.hidden = false;
-        if (!allowSaved || !saved?.messages.length) throw new Error(`Could not load ${step}. ${error.message}`);
-        convo = saved;
+  const step = 'chat ' + (index + 1) + ' of ' + total;
+  progress.textContent = 'Loading ' + step + '...';
+  let convo = id === _chatIdFromPath() ? readTranscript(markdown) : null;
+  if (!convo?.messages.length) {
+    try {
+      if (!path) throw new Error('The sidebar link is no longer available. Reselect the chat and retry.');
+      convo = await loadExportChat(id, path, signal, () => {
+        progress.textContent = 'Retrying ' + step + '...';
+      }, markdown, count => {
+        progress.textContent = 'Reading ' + step + ' (' + count + ' messages)';
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      const saved = await exportLog(id).catch(() => null);
+      signal.throwIfAborted();
+      if (saved?.messages.length) backup.hidden = false;
+      if (!backup.querySelector('input').checked || !saved?.messages.length) {
+        throw new Error('Could not load ' + step + '. ' + error.message);
       }
+      convo = saved;
     }
-    if (!convo.title) convo.title = _findChatLink(id)?.textContent.trim() || 'Untitled';
-    convos.push(convo);
+  }
+  if (!convo.title) convo.title = _findChatLink(id)?.textContent.trim() || 'Untitled';
+  return convo;
+}
+
+async function readSelection(selected, format, progress, signal, backup, firstChat) {
+  const convos = firstChat ? [firstChat] : [];
+  const markdown = format !== 'txt' && format !== 'ctx';
+  for (let i = convos.length; i < selected.length; i++) {
+    convos.push(await readExportChat(selected[i], i, selected.length, progress, signal, backup, markdown));
   }
   signal.throwIfAborted();
+  return convos;
+}
 
+function downloadSelection(format, convos) {
   const date = new Date().toISOString().slice(0,10);
   const sanitize = t => (t||'chat').replace(/[^\p{L}\p{N}\s_-]/gu,'').trim().replace(/\s+/g,'_').slice(0,60)||'chat';
   const base = convos.length===1 ? `${sanitize(convos[0].title)}_${date}` : `chatgpt-export_${date}`;
@@ -2803,7 +2925,6 @@ async function _runExport(format, selected, progress, signal, backup) {
   if (format==='txt')  downloadBlob(toPlainText(convos), `${base}.txt`, 'text/plain');
   if (format==='json') downloadBlob(toJSON(convos), `${base}.json`, 'application/json');
   if (format==='ctx')  downloadBlob(toContextPackage(convos[0]), `${base}_context.txt`, 'text/plain');
-  if (format==='pdf')  return toPdfHtml(convos);
 }
 
 // Batch sidebar and conversation updates on native DOM changes.

@@ -25,7 +25,7 @@ async function until(find) {
   assert.fail('Export did not reach the expected state');
 }
 
-async function exportPage(t, { unavailable = false, delayed = false } = {}) {
+async function exportPage(t, { unavailable = false, delayed = false, format = 'json' } = {}) {
   const created = [], closed = [], downloaded = [], writes = [], logReads = [];
   const pages = new Map();
   const saved = { chatId: 'other', capturedAt: Date.now(), messages: [{ role: 'user', text: 'OLD' }] };
@@ -118,7 +118,7 @@ async function exportPage(t, { unavailable = false, delayed = false } = {}) {
     for (const id of ids) doc.querySelector(`.cgpt-cb[data-chat-id="${id}"]`).click();
     doc.querySelector('#cgpt-exp-btn').click();
     const sheet = doc.getElementById('cgpt-export-sheet');
-    sheet.querySelector('[value=json]').click();
+    sheet.querySelector('[value=' + format + ']').click();
     sheet.querySelector('[type=submit]').click();
     return sheet;
   };
@@ -268,3 +268,26 @@ it('removes a pending export frame on cancel without downloading a partial file'
   await until(() => !window.document.querySelector('iframe'));
   assert.equal(downloaded.length, 0);
 });
+
+for (const format of ['md', 'txt', 'ctx', 'json', 'pdf']) {
+  it('exports the current chat from the ' + format + ' control without a helper tab', async t => {
+    const { select, window, downloaded, created } = await exportPage(t, { format });
+    let printed = false, html;
+    window.open = () => ({
+      document: { open() {}, write(value) { html = value; }, close() {} },
+      focus() {}, print() { printed = true; },
+    });
+    const sheet = select('current');
+    await until(() => !sheet.isConnected);
+    assert.deepEqual(created, []);
+    if (format === 'pdf') {
+      await until(() => printed);
+      assert.match(html, /Original page/);
+      assert.equal(downloaded.length, 0);
+    } else {
+      assert.equal(downloaded.length, 1);
+      assert.match(await downloaded[0].text(), /Original page/);
+      assert.equal(downloaded[0].type.split(';')[0], ({ md: 'text/markdown', txt: 'text/plain', ctx: 'text/plain', json: 'application/json' })[format]);
+    }
+  });
+}

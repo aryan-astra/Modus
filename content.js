@@ -812,14 +812,17 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
 async function loadExportChat(id, path, signal, retrying) {
   try {
     if (!chrome.runtime.connect) return loadExportFrame(id, path, signal);
-    return await requestExportTab(id, path, signal);
+    try {
+      return await requestExportTab(id, path, signal);
+    } catch (error) {
+      if (signal.aborted || error.name !== 'TimeoutError') throw error;
+      retrying();
+      return await requestExportTab(id, path, signal);
+    }
   } catch (error) {
     signal.throwIfAborted();
-    if (error.name === 'NetworkError') return loadExportFrame(id, path, signal);
-    if (error.name !== 'TimeoutError') throw error;
-    // Chrome can stall a background navigation. Retry only that page, once.
-    retrying();
-    return requestExportTab(id, path, signal);
+    if (error.name !== 'NetworkError') throw error;
+    return loadExportFrame(id, path, signal);
   }
 }
 
@@ -840,6 +843,7 @@ function requestExportTab(id, path, signal) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
+      else if (chat?.error === 'unavailable') reject(new DOMException('Export tab unavailable', 'NetworkError'));
       else if (chat?.error === 'timeout') reject(new DOMException('ChatGPT did not finish loading the messages. Try again later.', 'TimeoutError'));
       else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
@@ -878,7 +882,8 @@ function loadExportFrame(id, path, signal) {
         if (doc.location.origin !== location.origin || conversationId(doc.location.pathname) !== id) {
           return finish(null, new Error('ChatGPT did not open the selected chat.'));
         }
-        if (doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"], main [data-virtualized-turn]')) {
+        if (doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"]') ||
+            [...doc.querySelectorAll('main [data-virtualized-turn]')].some(turn => !turn.matches(messageSelector) && !turn.querySelector(messageSelector))) {
           previous = null;
           return;
         }

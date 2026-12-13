@@ -811,9 +811,12 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
 
 async function loadExportChat(id, path, signal, retrying) {
   try {
+    if (!chrome.runtime.connect) return loadExportFrame(id, path, signal);
     return await requestExportTab(id, path, signal);
   } catch (error) {
-    if (error.name !== 'TimeoutError' || signal.aborted) throw error;
+    signal.throwIfAborted();
+    if (error.name === 'NetworkError') return loadExportFrame(id, path, signal);
+    if (error.name !== 'TimeoutError') throw error;
     // Chrome can stall a background navigation. Retry only that page, once.
     retrying();
     return requestExportTab(id, path, signal);
@@ -831,7 +834,7 @@ function requestExportTab(id, path, signal) {
     signal.addEventListener('abort', abort, { once: true });
     port.onDisconnect.addListener(() => {
       signal.removeEventListener('abort', abort);
-      reject(new Error('The export connection closed. Reload ChatGPT and try again.'));
+      reject(new DOMException(chrome.runtime.lastError?.message || 'Export disconnected', 'NetworkError'));
     });
     port.onMessage.addListener(chat => {
       signal.removeEventListener('abort', abort);
@@ -843,6 +846,61 @@ function requestExportTab(id, path, signal) {
       else reject(new Error('Check your connection and access to the chat, then retry.'));
     });
     port.postMessage({ id, path });
+  });
+}
+
+// Embedded browsers may expose runtime.connect without a working tab service.
+// Load only the selected same-origin route. Never borrow the parent chat's model.
+function loadExportFrame(id, path, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    if (!/^\/(?:g\/[\w-]+\/)?(?:c|uc)\/[\w:%-]+\/?$/.test(path) || conversationId(path) !== id) {
+      throw new Error('Reselect the chat and retry.');
+    }
+    const frame = document.createElement('iframe');
+    frame.inert = true;
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;left:-200vw;top:0;width:100vw;height:100vh;border:0;pointer-events:none;opacity:0';
+    let previous;
+    const abort = () => finish(null, signal.reason);
+    function finish(chat, error) {
+      clearInterval(poll);
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      frame.remove();
+      if (error) reject(error);
+      else resolve(chat);
+    }
+    function sample() {
+      try {
+        const doc = frame.contentDocument;
+        if (!doc || doc.URL === 'about:blank' || doc.readyState === 'loading') return;
+        if (doc.location.origin !== location.origin || conversationId(doc.location.pathname) !== id) {
+          return finish(null, new Error('ChatGPT did not open the selected chat.'));
+        }
+        if (doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"], main [data-virtualized-turn]')) {
+          previous = null;
+          return;
+        }
+        const chat = extractFromDOM(doc);
+        if (!chat?.messages.some(m => m.role === 'assistant')) {
+          previous = null;
+          return;
+        }
+        const signature = JSON.stringify(chat.messages);
+        if (signature === previous) finish(chat);
+        else previous = signature;
+      } catch (error) {
+        finish(null, error);
+      }
+    }
+    const poll = setInterval(sample, 850);
+    const timeout = setTimeout(() => finish(null, new Error('ChatGPT did not load the full transcript. Retry the export.')), 45000);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      frame.src = location.origin + path;
+      document.body.append(frame);
+    } catch (error) { finish(null, error); }
   });
 }
 

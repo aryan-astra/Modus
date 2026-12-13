@@ -222,3 +222,38 @@ it('stops after a repeat timeout without silently using a backup or downloading 
   assert.equal(downloaded.length, 0);
   assert.match(sheet.textContent, /did not finish loading/);
 });
+
+it('recovers a disconnected export port with sequential, chat-scoped frames', async t => {
+  const { select, window, downloaded, logReads } = await exportPage(t);
+  const doc = window.document;
+  window.chrome.runtime.connect = () => {
+    const port = { onDisconnect: event(), onMessage: event(), postMessage: () => port.onDisconnect.fire() };
+    return port;
+  };
+  const sheet = select('other', 'current', 'third');
+  for (const path of ['/g/g-one/c/other', '/c/third']) {
+    const frame = await until(() => doc.querySelector('iframe[src="' + origin + path + '"]'));
+    assert.equal(doc.querySelectorAll('iframe').length, 1);
+    const inner = frame.contentDocument;
+    inner.open();
+    inner.write('<main><div data-message-role="user">Question</div><div data-message-role="assistant">' + path + '</div></main>');
+    inner.close();
+    assert.equal(window.location.pathname, '/c/current');
+  }
+  await until(() => downloaded.length);
+  const { conversations } = JSON.parse(await downloaded[0].text());
+  assert.deepEqual(conversations.map(c => c.messages.at(-1).text), ['/g/g-one/c/other','Original page','/c/third']);
+  assert.equal(sheet.isConnected, false);
+  assert.equal(doc.querySelector('iframe'), null);
+  assert.deepEqual(logReads, []);
+});
+
+it('removes a pending export frame on cancel without downloading a partial file', async t => {
+  const { select, window, downloaded } = await exportPage(t);
+  delete window.chrome.runtime.connect;
+  const sheet = select('other');
+  await until(() => window.document.querySelector('iframe'));
+  sheet.querySelector('.cgpt-export-close').click();
+  await until(() => !window.document.querySelector('iframe'));
+  assert.equal(downloaded.length, 0);
+});

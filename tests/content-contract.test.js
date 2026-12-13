@@ -769,3 +769,21 @@ it('does not restore withdrawn usage from an earlier history response for the sa
   await waitFor(() => panel.textContent.includes('Input tokens not reported'));
   assert.doesNotMatch(panel.textContent, /95 input/);
 });
+
+it('groups nested native chat rows across spacers and collapses the whole date range', async t => {
+  const { dom, window } = fakePage('/');
+  t.after(() => dom.window.close());
+  const nav = window.document.querySelector('nav');
+  const data = [12,13,14,15,55,56].map((age,i) => ({ id: 'chat'+i, time: Date.now()-age*86400000 }));
+  nav.innerHTML = '<ol>'+data.map(({id}) => '<li><div><a href="/c/'+id+'">Chat</a><button aria-label="Chat actions">...</button></div></li>').join('<div role="presentation"></div>')+'</ol>';
+  window.eval(content);
+  await waitFor(() => nav.querySelector('.cgpt-cb'));
+  window.postMessage({ source:'cgpt-modus-net', kind:'conversations', phase:'data', request:1, revision:1, at:Date.now(), data }, window.location.origin);
+  await waitFor(() => nav.querySelector('.cgpt-dg-hdr'));
+  const headings = [...nav.querySelectorAll('ol > li > .cgpt-dg-hdr')];
+  assert.deepEqual(headings.map(h=>h.textContent), ['Last 30 days','Older']);
+  headings[0].click();
+  assert.equal(nav.querySelectorAll('ol > li.cgpt-dg-hidden').length,4);
+  headings[0].click();
+  assert.equal(nav.querySelectorAll('.cgpt-dg-hidden').length,0);
+});

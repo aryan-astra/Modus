@@ -143,6 +143,7 @@ describe('observed API metadata', () => {
     const result = projectResponse(observed.endpoint, observed.data);
     assert.equal(result.model, 'actual-model');
     assert.equal(result.used, null);
+    assert.equal(result.olderPages, true);
     assert.equal(result.files, null);
     assert.equal(conversation({ ...response.data, current_node: 'different-page' }), null);
     assert.equal(identifyResponse({ kind: 'conversation', id: 'different' }, response), null);
@@ -263,6 +264,7 @@ it('reports visible text counts without exposing history text or counting hidden
   const result = conversation({ current_node: 'end', messages: [
     { id: 'u', author: { role: 'user' }, content: text },
     { id: 'hidden', ...assistant('private', null, { is_visually_hidden_from_conversation: true }), content: text },
+    { id: 'intermediate', ...assistant('work'), channel: 'commentary', content: text },
     { id: 'work', ...assistant('work'), content: { content_type: 'thoughts', parts: ['ignored'] } },
     { id: 'end', ...assistant('actual'), content: text },
   ] });

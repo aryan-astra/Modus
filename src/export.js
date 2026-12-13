@@ -9,7 +9,7 @@ export function transcriptTurns(doc) {
   return (transcript || doc).querySelectorAll(messageSelector);
 }
 
-export function extractFromDOM(doc = document, model = null, { keys, markdown: rich = true, cache } = {}) {
+export function extractFromDOM(doc = document, model = null, { keys, markdown: rich = true, cache, limit = Infinity } = {}) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
 
@@ -21,6 +21,7 @@ export function extractFromDOM(doc = document, model = null, { keys, markdown: r
   const msgs = [];
   // One page can contain both layouts, including two wrappers for one turn.
   for (const node of turns) {
+    if (msgs.length >= limit) break;
     const modernTurn = node.matches(modern);
     if (!modernTurn && (node.closest(modern) || node.querySelector(modern))) continue;
     const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||

@@ -14,7 +14,7 @@ import { modusIcon } from './ui-icons.js';
 import { conversationId, observedChatKey, temporaryChatKey } from './context-data.js';
 import { renderInspector, positionInspector, closeInspectorDetails, conversationDates, forgetTemporaryActivity } from './inspector.js';
 import { DEFAULT_SETTINGS, loadSettings, settingValue } from './settings.js';
-import { loadExportChat, readTranscript } from './export-reader.js';
+import { loadExportChat, readTranscript, mountedOpening } from './export-reader.js';
 import { scanAndLog, exportLog } from './chatlog.js';
 import {
   messageSelector, toMarkdown, toPlainText, toJSON, toContextPackage, toPdfHtml,
@@ -979,7 +979,7 @@ function _showExportModal(ids) {
         if (signal.aborted) return;
         try {
           const chat = await readExportChat(pdfSelection[i], i, selected.length, state, signal, backup, true,
-            page => { if (!signal.aborted && i === index) showPage(page); });
+            i === index ? page => { if (!signal.aborted && i === index) showPage(page); } : undefined);
           if (signal.aborted) return;
           loaded[i] = chat;
           if (i === index) showPage(chat);
@@ -1117,11 +1117,18 @@ function exportCurrentChat() {
   if (id) _showExportModal([id]);
 }
 
-async function readExportChat({ id, path }, index, total, progress, signal, backup, markdown) {
+async function readExportChat({ id, path }, index, total, progress, signal, backup, markdown, onPage) {
   signal.throwIfAborted();
   if (!_extCtxOk()) throw new Error('Refresh ChatGPT and try again.');
   const step = 'chat ' + (index + 1) + ' of ' + total;
   progress.textContent = 'Loading ' + step + '...';
+  const opening = onPage && mountedOpening(id);
+  if (opening) {
+    onPage(opening);
+    // Give the thumbnail a paint opportunity before walking a large DOM.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    signal.throwIfAborted();
+  }
   let convo = id === _chatIdFromPath() ? readTranscript(markdown) : null;
   if (!convo?.messages.length) {
     try {
@@ -1130,7 +1137,7 @@ async function readExportChat({ id, path }, index, total, progress, signal, back
         progress.textContent = 'Retrying ' + step + '...';
       }, markdown, count => {
         progress.textContent = 'Reading ' + step + ' (' + count + ' messages)';
-      });
+      }, onPage);
     } catch (error) {
       signal.throwIfAborted();
       const saved = await exportLog(id).catch(() => null);

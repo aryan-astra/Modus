@@ -775,15 +775,15 @@ it('groups nested native chat rows across spacers and collapses the whole date r
   t.after(() => dom.window.close());
   const nav = window.document.querySelector('nav');
   const data = [12,13,14,15,55,56].map((age,i) => ({ id: 'chat'+i, time: Date.now()-age*86400000 }));
-  nav.innerHTML = '<ol>'+data.map(({id}) => '<li><div><a href="/c/'+id+'">Chat</a><button aria-label="Chat actions">...</button></div></li>').join('<div role="presentation"></div>')+'</ol>';
+  nav.innerHTML = '<ol>'+data.map(({id}) => '<div role="listitem"><div><div><a href="/c/'+id+'">Chat</a><button aria-label="Chat actions">...</button></div></div></div>').join('<div role="presentation"></div>')+'</ol>';
   window.eval(content);
   await waitFor(() => nav.querySelector('.cgpt-cb'));
   window.postMessage({ source:'cgpt-modus-net', kind:'conversations', phase:'data', request:1, revision:1, at:Date.now(), data }, window.location.origin);
   await waitFor(() => nav.querySelector('.cgpt-dg-hdr'));
-  const headings = [...nav.querySelectorAll('ol > li > .cgpt-dg-hdr')];
+  const headings = [...nav.querySelectorAll('ol > * > .cgpt-dg-hdr')];
   assert.deepEqual(headings.map(h=>h.textContent), ['Last 30 days','Older']);
   headings[0].click();
-  assert.equal(nav.querySelectorAll('ol > li.cgpt-dg-hidden').length,4);
+  assert.equal(nav.querySelectorAll('ol > [role=listitem].cgpt-dg-hidden').length,4);
   headings[0].click();
   assert.equal(nav.querySelectorAll('.cgpt-dg-hidden').length,0);
 });
@@ -793,7 +793,7 @@ it('compacts Pro tools including split Space rows and keeps the native menu and 
   t.after(() => dom.window.close());
   const { document } = window;
   document.body.innerHTML = '<nav aria-label="Chat history"><button>New chat</button><ul>' +
-    '<li><button>Dot</button></li><li><a href="/spaces">Space</a><button>Create in Space</button></li>' +
+    '<li><button>Dot</button></li><div role="listitem"><a href="/spaces">Space</a><button>Create in Space</button></div>' +
     '<li><a href="/plugins">Plugins</a></li><li><button>Notion</button></li>' +
     '<li><button data-sidebar-destination><svg></svg>Canvas</button></li>' +
     '<li><button aria-haspopup="menu"><svg></svg>More</button></li></ul>' +

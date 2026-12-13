@@ -8,7 +8,7 @@ export function transcriptTurns(doc) {
   return (transcript || doc).querySelectorAll(messageSelector);
 }
 
-export function extractFromDOM(doc = document, model = null) {
+export function extractFromDOM(doc = document, model = null, { keys, markdown: rich = true, cache } = {}) {
   const chatId = conversationId(doc.location.pathname);
   if (!chatId) return null;
 
@@ -26,6 +26,12 @@ export function extractFromDOM(doc = document, model = null) {
       node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
     const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');
     if (id && seen.has(id)) continue;
+    if (id && cache?.has(id)) {
+      seen.add(id);
+      keys.push(id);
+      msgs.push(cache.get(id));
+      continue;
+    }
     const source = role === 'user'
       ? node.querySelector('[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]')
       : node.querySelector('[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]');
@@ -34,7 +40,8 @@ export function extractFromDOM(doc = document, model = null) {
     const text = (body.innerText || body.textContent || '').trim();
     if (!text) continue;
     if (id) seen.add(id);
-    const markdown = role === 'assistant' ? exportMarkdownNode(body).trim() : '';
+    keys?.push(id);
+    const markdown = rich && role === 'assistant' ? exportMarkdownNode(body).trim() : '';
     msgs.push({ role, text, ...(markdown && markdown !== text ? { markdown } : {}) });
   }
   return {

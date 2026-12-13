@@ -47,7 +47,12 @@ export function exportFromTab(port) {
       if (!url) return finish({ error: 'unavailable' });
       chrome.tabs.onActivated.addListener(activated);
       chrome.tabs.onRemoved.addListener(removed);
-      timer = setTimeout(() => finish({ error: 'timeout' }), 75000);
+      let count = 0;
+      const watchdog = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => finish({ error: count ? 'incomplete' : 'timeout' }), 15000);
+      };
+      watchdog();
       const tab = await chrome.tabs.create({ active: false, windowId: port.sender.tab.windowId, url });
       tabId = tab.id;
       if (tab.active) return activated({ tabId });
@@ -55,7 +60,7 @@ export function exportFromTab(port) {
 
       // The content script starts on document_start. The first send may
       // arrive before the new tab has committed its ChatGPT document.
-      const query = { type: 'modus-read-chat', id: message.id };
+      const query = { type: 'modus-read-chat', id: message.id, markdown: message.markdown !== false };
       while (!done) {
         let chat;
         try {
@@ -65,7 +70,13 @@ export function exportFromTab(port) {
           continue;
         }
         if (chat?.pending) {
-          await new Promise(resolve => setTimeout(resolve, 900));
+          if (done) return;
+          if (chat.count > count) {
+            count = chat.count;
+            watchdog();
+            port.postMessage({ pending: true, count });
+          }
+          await new Promise(resolve => setTimeout(resolve, 180));
           continue;
         }
         if (chat?.chatId !== message.id || !chat.messages?.length) return finish({ error: 'unavailable' });

@@ -1,76 +1,132 @@
 import { conversationId } from './context-data.js';
-import { extractFromDOM, messageSelector, transcriptTurns } from './export.js';
+import { extractFromDOM, transcriptTurns } from './export.js';
 import { getInspectorSnapshot } from './inspector.js';
 
-// Inactive tabs may never paint a badge. Use the same chat-scoped facts
-// as Activity even when the user has hidden all Activity controls.
-export function readTranscript() {
-  const { model, textTurns } = getInspectorSnapshot();
-  const chat = extractFromDOM(document, model);
-  if (!chat?.messages.length) return null;
-  // ChatGPT can mount every prompt before rendering any response bodies.
-  const replies = chat.messages.filter(message => message.role === 'assistant').length;
-  if (replies < textTurns?.assistant || chat.messages.length - replies < textTurns?.user) return null;
-  if (model && !replies && !textTurns) return null;
+function completeText(messages, expected) {
+  if (!expected) return true;
+  const replies = messages.filter(m => m.role === 'assistant').length;
+  return replies >= expected.assistant && messages.length - replies >= expected.user;
+}
+
+function scrollArea(node) {
+  for (let el = node?.parentElement; el; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight + 2 && el.clientHeight &&
+        /auto|scroll|overlay/.test(el.ownerDocument.defaultView.getComputedStyle(el).overflowY)) return el;
+  }
+  const root = node?.ownerDocument.scrollingElement;
+  return root?.clientHeight && root.scrollHeight > root.clientHeight + 2 ? root : null;
+}
+
+// Never scroll the user's tab. The helper collects a rotating list instead.
+export function readTranscript(markdown = true) {
+  const { model, textTurns, olderPages } = getInspectorSnapshot();
+  const virtual = document.querySelector('main [data-virtualized-turn]');
+  if (olderPages || (virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
+  const chat = extractFromDOM(document, model, { markdown });
+  if (!chat?.messages.length || !completeText(chat.messages, textTurns)) return null;
+  if (model && !textTurns && !chat.messages.some(m => m.role === 'assistant')) return null;
   return chat;
 }
 
-// The worker creates one inactive tab per requested chat. Only extension
-// messaging carries the result. Never send transcript text through postMessage.
-let readingForExport = false;
+// ChatGPT unmounts off-screen turns. Start at the newest window and move
+// toward the beginning, retaining only text and keys, never detached DOM.
+function createReader(id, markdown) {
+  const cache = new Map();
+  const reverse = [];
+  let started = false, previous, settledAt, topSince;
+  return (doc, facts = {}) => {
+    const pending = { pending: true, count: cache.size };
+    if (doc.readyState === 'loading' || doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"]')) return pending;
+    const turns = transcriptTurns(doc);
+    if (!turns.length) return pending;
+    const first = turns[0], last = turns[turns.length - 1];
+    const virtual = first.closest('[data-virtualized-turn]') || doc.querySelector('main [data-virtualized-turn]');
+    const area = virtual && scrollArea(virtual);
+    if (!started && area && area.scrollHeight - area.scrollTop - area.clientHeight > 3) {
+      area.scrollTop = area.scrollHeight;
+      previous = null;
+      return pending;
+    }
+    const now = Date.now();
+    const sample = [turns.length, first.getAttribute('data-chatgpt-search-unit-key'), last.textContent.length, area?.scrollTop].join('|');
+    if (previous !== sample) {
+      previous = sample;
+      settledAt = now;
+      topSince = null;
+      return pending;
+    }
+    if (now - settledAt < (started ? 100 : 350)) return pending;
+    const keys = [];
+    const chat = extractFromDOM(doc, facts.model, { keys, markdown, cache });
+    if (chat?.chatId !== id || !chat.messages.length) return pending;
+    if (!area && !started) {
+      if (facts.olderPages || !completeText(chat.messages, facts.textTurns)) return pending;
+      if ((facts.model || doc !== document) && !facts.textTurns && !chat.messages.some(m => m.role === 'assistant')) return pending;
+      return chat;
+    }
+    if (!area || keys.some(key => !key) || keys.length !== turns.length) return pending;
+    // Refuse a discontinuous jump instead of silently omitting messages.
+    if (started && !keys.some(key => cache.has(key))) return pending;
+    if (!started && facts.textTurns?.assistant && !chat.messages.some(m => m.role === 'assistant')) return pending;
+    started = true;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      if (!cache.has(keys[i])) reverse.push(chat.messages[i]);
+      cache.set(keys[i], chat.messages[i]);
+    }
+    pending.count = cache.size;
+    if (area.scrollTop > 2) {
+      const offset = virtual.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      area.scrollTop = Math.max(0, area.scrollTop - Math.max(area.clientHeight * .8, -offset + 1));
+      topSince = null;
+      return pending;
+    }
+    // Reaching the top can trigger ChatGPT's previous-page load.
+    topSince ??= now;
+    if (now - topSince < 1100 || !completeText(reverse, facts.textTurns)) return pending;
+    if (facts.olderPages && facts.textTurns && reverse.length <= facts.textTurns.user + facts.textTurns.assistant) return pending;
+    return { ...chat, messages: reverse.slice().reverse(), messageCount: reverse.length };
+  };
+}
 
-// Chrome throttles timers in inactive tabs. The worker asks for progress
-// while the page loads. Composer animations must not delay a ready chat.
-let lastSample;
-function readExportPage(id) {
+let readingForExport = false;
+let pageReader;
+function readExportPage(id, markdown) {
   if (!id || conversationId(location.pathname) !== id) return null;
   if (!readingForExport) {
     readingForExport = true;
+    pageReader = createReader(id, markdown);
     document.addEventListener('visibilitychange', () => {
       readingForExport = false;
-      lastSample = undefined;
+      pageReader = undefined;
     }, { once: true });
   }
-  if (document.readyState === 'loading' || document.querySelector('[data-testid="stop-button"]')) {
-    lastSample = undefined;
-    return { pending: true };
-  }
-  const turns = transcriptTurns(document);
-  const last = turns[turns.length - 1];
-  const sample = last && [id, turns.length, last.textContent.length, document.title].join('|');
-  const ready = sample && sample === lastSample;
-  lastSample = sample;
-  if (ready) {
-    const chat = readTranscript();
-    if (chat?.messages.length) return chat;
-  }
-  return { pending: true };
+  return pageReader(document, getInspectorSnapshot());
 }
 
 chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.tab || message?.type !== 'modus-read-chat') return false;
-  respond(readExportPage(message.id));
+  respond(readExportPage(message.id, message.markdown));
   return false;
 });
 
-export async function loadExportChat(id, path, signal, retrying) {
+export async function loadExportChat(id, path, signal, retrying, markdown = true, progress = () => {}) {
   try {
-    if (!chrome.runtime.connect) return loadExportFrame(id, path, signal);
+    if (!chrome.runtime.connect) return loadExportFrame(id, path, signal, markdown, progress);
     try {
-      return await requestExportTab(id, path, signal);
+      return await requestExportTab(id, path, signal, markdown, progress);
     } catch (error) {
       if (signal.aborted || error.name !== 'TimeoutError') throw error;
       retrying();
-      return await requestExportTab(id, path, signal);
+      return await requestExportTab(id, path, signal, markdown, progress);
     }
   } catch (error) {
     signal.throwIfAborted();
     if (error.name !== 'NetworkError') throw error;
-    return loadExportFrame(id, path, signal);
+    return loadExportFrame(id, path, signal, markdown, progress);
   }
 }
 
-function requestExportTab(id, path, signal) {
+function requestExportTab(id, path, signal, markdown, progress) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const port = chrome.runtime.connect({ name: 'modus-export' });
@@ -84,6 +140,7 @@ function requestExportTab(id, path, signal) {
       reject(new DOMException(chrome.runtime.lastError?.message || 'Export disconnected', 'NetworkError'));
     });
     port.onMessage.addListener(chat => {
+      if (chat?.pending) return progress(chat.count);
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
@@ -93,13 +150,13 @@ function requestExportTab(id, path, signal) {
       else if (chat?.error === 'activated') reject(new Error('Leave the loading tab in the background and retry.'));
       else reject(new Error('Check your connection and access to the chat, then retry.'));
     });
-    port.postMessage({ id, path });
+    port.postMessage({ id, path, markdown });
   });
 }
 
 // Embedded browsers may expose runtime.connect without a working tab service.
 // Load only the selected same-origin route. Never borrow the parent chat's model.
-function loadExportFrame(id, path, signal) {
+function loadExportFrame(id, path, signal, markdown, progress) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     if (!/^\/(?:g\/[\w-]+\/)?(?:c|uc)\/[\w:%-]+\/?$/.test(path) || conversationId(path) !== id) {
@@ -108,8 +165,9 @@ function loadExportFrame(id, path, signal) {
     const frame = document.createElement('iframe');
     frame.inert = true;
     frame.setAttribute('aria-hidden', 'true');
-    frame.style.cssText = 'position:fixed;left:-200vw;top:0;width:100vw;height:100vh;border:0;pointer-events:none;opacity:0';
-    let previous;
+    frame.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;border:0;pointer-events:none;opacity:0';
+    const read = createReader(id, markdown);
+    let count = 0;
     const abort = () => finish(null, signal.reason);
     function finish(chat, error) {
       clearInterval(poll);
@@ -126,25 +184,15 @@ function loadExportFrame(id, path, signal) {
         if (doc.location.origin !== location.origin || conversationId(doc.location.pathname) !== id) {
           return finish(null, new Error('ChatGPT did not open the selected chat.'));
         }
-        if (doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"]') ||
-            [...doc.querySelectorAll('main [data-virtualized-turn]')].some(turn => !turn.matches(messageSelector) && !turn.querySelector(messageSelector))) {
-          previous = null;
-          return;
-        }
-        const chat = extractFromDOM(doc);
-        if (!chat?.messages.some(m => m.role === 'assistant')) {
-          previous = null;
-          return;
-        }
-        const signature = JSON.stringify(chat.messages);
-        if (signature === previous) finish(chat);
-        else previous = signature;
+        const result = read(doc);
+        if (!result.pending) return finish(result);
+        if (result.count > count) progress(count = result.count);
       } catch (error) {
         finish(null, error);
       }
     }
-    const poll = setInterval(sample, 850);
-    const timeout = setTimeout(() => finish(null, new Error('ChatGPT did not load the full transcript. Retry the export.')), 45000);
+    const poll = setInterval(sample, 180);
+    const timeout = setTimeout(() => finish(null, new Error('ChatGPT did not load the full transcript. Retry the export.')), 30000);
     signal.addEventListener('abort', abort, { once: true });
     try {
       frame.src = location.origin + path;

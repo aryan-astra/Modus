@@ -305,3 +305,41 @@ it('waits for PDF content and reuses it on a fresh click after user activation e
   assert.match(views[0], /Fresh other/);
   assert.equal(created.length, 1);
 });
+
+it('assembles overlapping virtual windows once in order, including late previous pages', async t => {
+  const { select, window, downloaded } = await exportPage(t, { format: 'txt' });
+  delete window.chrome.runtime.connect;
+  const sheet = select('other');
+  const frame = await until(() => window.document.querySelector('iframe'));
+  const doc = frame.contentDocument;
+  doc.open();
+  doc.write('<main style="overflow-y:auto"></main>');
+  doc.close();
+  const area = doc.querySelector('main');
+  let top = 1600;
+  const paint = start => {
+    area.innerHTML = Array.from({ length: 3 }, (_, i) => {
+      const n = start + i;
+      return '<section data-virtualized-turn><div data-chatgpt-search-unit-key="' + n + ':user"><p data-user-message-bubble>Question ' + n +
+        '</p></div><div data-chatgpt-search-unit-key="' + n + ':assistant"><p data-response-body>Answer ' + n + '</p></div></section>';
+    }).join('');
+  };
+  Object.defineProperties(area, {
+    clientHeight: { value: 1000 }, scrollHeight: { value: 2600 },
+    scrollTop: {
+      get: () => top,
+      set: value => {
+        top = value;
+        paint(1 + value / 400);
+        if (!value) window.setTimeout(() => paint(0), 450);
+      },
+    },
+  });
+  paint(5);
+  await until(() => sheet.textContent.includes('6 messages'));
+  await until(() => downloaded.length);
+  const text = await downloaded[0].text();
+  assert.deepEqual(text.match(/(?:Question|Answer) [0-9]/g), Array.from({ length: 8 }, (_, n) => ['Question ' + n, 'Answer ' + n]).flat());
+  assert.equal(window.location.pathname, '/c/current');
+  assert.equal(window.document.querySelector('iframe'), null);
+});

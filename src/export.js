@@ -197,7 +197,7 @@ export function toPdfHtml(convos) {
     '.conv-sep{border:none;border-top:1px solid #d0d0d0;margin:40px 0;page-break-after:always}',
     '.ctitle{font-size:15pt;font-weight:700;color:#000;margin-bottom:20px;page-break-after:avoid}',
     '.ctitle+.meta{margin:-12px 0 20px;page-break-after:avoid}',
-    '.msgs{display:flex;flex-direction:column}',
+    '.msgs{display:block}',
     '.msg{padding:14px 0 14px 16px;border-left:1px solid rgba(0,0,0,.15);margin-bottom:18px;page-break-inside:avoid}',
     '.role{font-size:7.5pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;margin-bottom:8px;color:#000}',
     '.body{color:#1a1a1a;white-space:pre-wrap;word-wrap:break-word;font-size:11pt;line-height:1.65}',
@@ -205,7 +205,7 @@ export function toPdfHtml(convos) {
     'code.ic{background:#f0f0f0;color:#1a1a1a;padding:1px 5px;border:1px solid #ddd;border-radius:3px;font-family:Consolas,Courier New,monospace;font-size:9pt}',
     'strong{font-weight:700}em{font-style:italic}',
     '.footer{margin-top:48px;padding-top:12px;border-top:1px solid #e0e0e0;font-size:8pt;color:#aaa;text-align:center}',
-    '@media print{.page{padding:0;max-width:100%}.conv-sep{page-break-after:always}.msg{page-break-inside:avoid}}',
+    '@media print{.page{padding:0;max-width:100%}.conv-sep{page-break-after:always}.msg,pre.cb{break-inside:auto;page-break-inside:auto}.role{break-after:avoid}.body{overflow-wrap:anywhere}}',
   ].join('\n');
   return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>' + docTitle + '</title>\n' +
     '<style>\n' + css + '\n</style></head><body><div class="page">\n' +

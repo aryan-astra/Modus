@@ -62,15 +62,17 @@ describe('Export Module', () => {
     assert.doesNotMatch(pdf, /<img>|<script>/);
   });
 
-  it('prints the model and source by chat rather than labeling every chat with the first model', () => {
+  it('keeps per-chat model, date, count and saved provenance under each title', () => {
     const html = toPdfHtml([
       { ...sampleConvo, source: 'DOM' },
       { ...sampleConvo, title: 'Second', model: null, source: 'Saved transcript' },
     ]);
     const { window } = new JSDOM(html);
     const labels = [...window.document.querySelectorAll('.ctitle + .meta')].map(node => node.textContent);
-    assert.deepEqual(labels, ['Model: gpt-4oSource: DOM', 'Model: Not reportedSource: Saved transcript']);
-    assert.equal(window.document.querySelector('.meta').textContent.includes('gpt-4o'), false);
+    assert.equal(labels.length, 2);
+    assert.match(labels[0], /^.+2 messagesModel: gpt-4o$/);
+    assert.match(labels[1], /^.+2 messagesModel: Not reportedSaved transcript$/);
+    assert.equal(window.document.querySelectorAll('article header svg').length, 2);
     window.close();
   });
 
@@ -142,4 +144,24 @@ describe('Export Module', () => {
       assert.equal(toContextPackage(null), '');
     });
   });
+});
+
+it('uses the same safe typesetting for preview and print with no layout injection', () => {
+  const chat = { title:'<script>', messages:[{role:'assistant',text:'## Notes\n\n**Hello**\n\n|A|B|\n|---|---|\n|12|<img>|'}] };
+  for (const layout of ['digest','folio','blueprint']) {
+    const html = toPdfHtml(chat, { layout, mono:true });
+    assert.equal(html, toPdfHtml(chat, { layout, mono:true, preview:true }));
+    assert.ok(html.includes('class="' + layout + ' mono"'));
+    assert.match(html, /<td>12<\/td><td>&lt;img&gt;/);
+    assert.match(html, /<h2>Notes<\/h2><strong>Hello<\/strong>/);
+    assert.doesNotMatch(html, /<script>|<img>/);
+  }
+  assert.match(toPdfHtml(chat, {layout:'bad'}), /class="digest"/);
+});
+
+it('preserves all turns in print while bounding the first page preview', () => {
+  const chat = { messages:Array.from({length:1000}, (_, i) => ({role:'user',text:'Turn '+i})) };
+  assert.match(toPdfHtml(chat), /Turn 999/);
+  assert.doesNotMatch(toPdfHtml(chat,{preview:true}), /Turn 999/);
+  assert.match(toPdfHtml(chat,{preview:true}), /1000 messages/);
 });

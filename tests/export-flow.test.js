@@ -399,7 +399,7 @@ it('requires a batch choice and reuses the first page across layout and color ch
   await until(() => views.length);
   assert.equal(created.length, 1);
   assert.match(views[0], /class="folio mono"/);
-  assert.match(views[0], /Fresh other[\s\S]*Original page/);
+  assert.match(views[0], /Original page[\s\S]*Fresh other/);
   assert.equal(views[0].match(/<article>/g).length, 2);
 });
 
@@ -407,7 +407,7 @@ it('opens a separate print view for each chat only after the corresponding click
   const { select, window, created } = await exportPage(t, { format:'pdf' });
   const views = [];
   window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
-  const sheet = select('current','third');
+  const sheet = select('third','current');
   sheet.querySelector('[value=blueprint]').click();
   sheet.querySelector('[value=separate]').click();
   const submit = sheet.querySelector('[type=submit]');
@@ -427,7 +427,7 @@ it('opens a separate print view for each chat only after the corresponding click
 
 it('aborts the preview when switching to another format and clears PDF requirements', async t => {
   const { select, created, closed, downloaded } = await exportPage(t, { format:'pdf' });
-  const sheet = select('other','current');
+  const sheet = select('third','other');
   await until(() => created.length);
   sheet.querySelector('[value=txt]').click();
   await until(() => closed.length);

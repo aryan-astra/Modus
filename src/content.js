@@ -901,6 +901,14 @@ function _showExportModal(ids) {
   const selected = ids.map(id => ({
     id, path: id === _chatIdFromPath() ? location.pathname : selectedChats.get(id),
   }));
+  // Freeze the sidebar order before background tabs or navigation can change it.
+  // Keep the original paths and stable selection order for unmounted rows.
+  const rank = new Map();
+  for (const link of sidebarChatLinks(findHistorySidebar())) {
+    const id = conversationId(link.pathname);
+    if (!rank.has(id)) rank.set(id, rank.size);
+  }
+  const pdfSelection = [...selected].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
   const dialog = document.createElement('dialog');
   dialog.id = 'cgpt-export-sheet';
   dialog.className = 'cgpt-surface cgpt-glass cgpt-dialog';
@@ -957,7 +965,7 @@ function _showExportModal(ids) {
     pdf.preview(null, index);
     state.classList.remove('cgpt-export-error');
     state.hidden = false;
-    previewTask = readExportChat(selected[index], index, selected.length, state, signal, backup, true)
+    previewTask = readExportChat(pdfSelection[index], index, selected.length, state, signal, backup, true)
       .then(chat => {
         if (signal.aborted) return;
         firstChat = chat;
@@ -1044,7 +1052,7 @@ function _showExportModal(ids) {
         const error = await previewTask;
         signal.throwIfAborted();
         if (error) throw error;
-        readyChats = separate() ? [firstChat] : await readSelection(selected, 'pdf', state, signal, backup, firstChat);
+        readyChats = separate() ? [firstChat] : await readSelection(pdfSelection, 'pdf', state, signal, backup, firstChat);
         signal.throwIfAborted();
         if (navigator.userActivation?.isActive === false) {
           state.textContent = 'PDF ready. Open the print view and choose Save as PDF.';

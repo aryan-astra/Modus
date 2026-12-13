@@ -60,7 +60,7 @@ export function exportFromTab(port) {
 
       // The content script starts on document_start. The first send may
       // arrive before the new tab has committed its ChatGPT document.
-      const query = { type: 'modus-read-chat', id: message.id, markdown: message.markdown !== false };
+      const query = { type: 'modus-read-chat', id: message.id, markdown: message.markdown !== false, preview: message.preview === true };
       while (!done) {
         let chat;
         try {
@@ -71,10 +71,11 @@ export function exportFromTab(port) {
         }
         if (chat?.pending) {
           if (done) return;
-          if (chat.count > count) {
+          const preview = query.preview && chat.preview?.chatId === message.id ? chat.preview : undefined;
+          if (chat.count > count || preview) {
             count = chat.count;
             watchdog();
-            port.postMessage({ pending: true, count });
+            port.postMessage({ pending: true, count, preview });
           }
           await new Promise(resolve => setTimeout(resolve, 180));
           continue;

@@ -465,3 +465,27 @@ it('cancels the active PDF reader and never starts a queued chat after closing',
   await delay(80);
   assert.equal(created.length, 1);
 });
+
+it('previews the head of an unopened chat while its last reply is still pending', async t => {
+  const { select, window, created, closed } = await exportPage(t, { format:'pdf', delayed:true });
+  const views = [], previews = [];
+  Object.defineProperty(window.HTMLIFrameElement.prototype, 'srcdoc', {
+    set(html) { previews.push({ frame:this, html }); },
+  });
+  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  const sheet = select('third','other');
+  await until(() => previews.length);
+  assert.equal(closed.length, 0);
+  assert.match(previews[0].html, /Fresh other/);
+  assert.doesNotMatch(previews[0].html, /Late reply|Fresh third/);
+  assert.match(previews[0].html, /Counting messages/);
+  await until(() => closed.length === 2);
+  assert.equal(created.length, 2);
+  assert.ok(previews.every(p => p.frame === previews[0].frame && !p.html.includes('Fresh third')));
+  assert.match(previews.at(-1).html, /Late reply/);
+  sheet.querySelector('[value=combined]').click();
+  sheet.querySelector('[type=submit]').click();
+  await until(() => views.length);
+  assert.match(views[0], /Fresh other[\s\S]*Late reply[\s\S]*Fresh third/);
+  assert.doesNotMatch(views[0], /Counting messages/);
+});

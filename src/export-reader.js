@@ -30,7 +30,22 @@ export function readTranscript(markdown = true) {
 
 // ChatGPT unmounts off-screen turns. Start at the newest window and move
 // toward the beginning, retaining only text and keys, never detached DOM.
-function createReader(id, markdown) {
+// Only a bounded opening excerpt travels with progress. It is never a
+// completed export, and the final message count is unknown until settled.
+function openingPage(chat, messages) {
+  return { chatId: chat.chatId, title: chat.title, model: chat.model, provisional: true,
+    messages: messages.slice(0, 16).map(m => ({ role:m.role, text:(m.markdown || m.text).slice(0, 12000) })) };
+}
+
+export function mountedOpening(id) {
+  if (conversationId(location.pathname) !== id || document.querySelector('[data-virtualized-turn], [data-testid="stop-button"]')) return;
+  const facts = getInspectorSnapshot();
+  if (facts.olderPages || transcriptTurns(document).length <= 16) return;
+  const chat = extractFromDOM(document, facts.model, { limit:16 });
+  if (chat?.messages.length) return openingPage(chat, chat.messages);
+}
+
+function createReader(id, markdown, preview) {
   const cache = new Map();
   const reverse = [];
   let started = false, previous, settledAt, topSince;
@@ -42,6 +57,13 @@ function createReader(id, markdown) {
     const first = turns[0], last = turns[turns.length - 1];
     const virtual = first.closest('[data-virtualized-turn]') || doc.querySelector('main [data-virtualized-turn]');
     const area = virtual && scrollArea(virtual);
+    if (preview && !virtual && !facts.olderPages) {
+      const opening = extractFromDOM(doc, facts.model, { limit:16 });
+      if (opening?.chatId === id && opening.messages.length) {
+        pending.preview = openingPage(opening, opening.messages);
+        preview = false;
+      }
+    }
     if (!started && area && area.scrollHeight - area.scrollTop - area.clientHeight > 3) {
       area.scrollTop = area.scrollHeight;
       previous = null;
@@ -89,19 +111,26 @@ function createReader(id, markdown) {
     }
     // Reaching the top can trigger ChatGPT's previous-page load.
     topSince ??= now;
-    if (now - topSince < 1100 || !completeText(reverse, facts.textTurns)) return pending;
+    if (!completeText(reverse, facts.textTurns)) return pending;
     if (facts.olderPages && facts.textTurns && reverse.length <= facts.textTurns.user + facts.textTurns.assistant) return pending;
+    if (now - topSince < 1100) {
+      if (preview) {
+        pending.preview = openingPage(chat, reverse.slice(-16).reverse());
+        preview = false;
+      }
+      return pending;
+    }
     return { ...chat, messages: reverse.slice().reverse(), messageCount: reverse.length };
   };
 }
 
 let readingForExport = false;
 let pageReader;
-function readExportPage(id, markdown) {
+function readExportPage(id, markdown, preview) {
   if (!id || conversationId(location.pathname) !== id) return null;
   if (!readingForExport) {
     readingForExport = true;
-    pageReader = createReader(id, markdown);
+    pageReader = createReader(id, markdown, preview);
     document.addEventListener('visibilitychange', () => {
       readingForExport = false;
       pageReader = undefined;
@@ -112,28 +141,28 @@ function readExportPage(id, markdown) {
 
 chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.tab || message?.type !== 'modus-read-chat') return false;
-  respond(readExportPage(message.id, message.markdown));
+  respond(readExportPage(message.id, message.markdown, message.preview));
   return false;
 });
 
-export async function loadExportChat(id, path, signal, retrying, markdown = true, progress = () => {}) {
+export async function loadExportChat(id, path, signal, retrying, markdown = true, progress = () => {}, onPage) {
   try {
-    if (!chrome.runtime.connect) return loadExportFrame(id, path, signal, markdown, progress);
+    if (!chrome.runtime.connect) return loadExportFrame(id, path, signal, markdown, progress, onPage);
     try {
-      return await requestExportTab(id, path, signal, markdown, progress);
+      return await requestExportTab(id, path, signal, markdown, progress, onPage);
     } catch (error) {
       if (signal.aborted || error.name !== 'TimeoutError') throw error;
       retrying();
-      return await requestExportTab(id, path, signal, markdown, progress);
+      return await requestExportTab(id, path, signal, markdown, progress, onPage);
     }
   } catch (error) {
     signal.throwIfAborted();
     if (error.name !== 'NetworkError') throw error;
-    return loadExportFrame(id, path, signal, markdown, progress);
+    return loadExportFrame(id, path, signal, markdown, progress, onPage);
   }
 }
 
-function requestExportTab(id, path, signal, markdown, progress) {
+function requestExportTab(id, path, signal, markdown, progress, onPage) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const port = chrome.runtime.connect({ name: 'modus-export' });
@@ -168,7 +197,9 @@ function requestExportTab(id, path, signal, markdown, progress) {
       if (done) return;
       if (chat?.pending) {
         watchdog();
-        return progress(chat.count);
+        if (chat.preview?.chatId === id) onPage?.(chat.preview);
+        if (chat.count) progress(chat.count);
+        return;
       }
       stop();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
@@ -180,7 +211,7 @@ function requestExportTab(id, path, signal, markdown, progress) {
       else reject(new Error('Check your connection and access to the chat, then retry.'));
     });
     watchdog();
-    try { port.postMessage({ id, path, markdown }); }
+    try { port.postMessage({ id, path, markdown, preview: Boolean(onPage) }); }
     catch {
       stop();
       reject(new DOMException('Export disconnected', 'NetworkError'));
@@ -190,7 +221,7 @@ function requestExportTab(id, path, signal, markdown, progress) {
 
 // Embedded browsers may expose runtime.connect without a working tab service.
 // Load only the selected same-origin route. Never borrow the parent chat's model.
-function loadExportFrame(id, path, signal, markdown, progress) {
+function loadExportFrame(id, path, signal, markdown, progress, onPage) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     if (!/^\/(?:g\/[\w-]+\/)?(?:c|uc)\/[\w:%-]+\/?$/.test(path) || conversationId(path) !== id) {
@@ -200,7 +231,7 @@ function loadExportFrame(id, path, signal, markdown, progress) {
     frame.inert = true;
     frame.setAttribute('aria-hidden', 'true');
     frame.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;border:0;pointer-events:none;opacity:0';
-    const read = createReader(id, markdown);
+    const read = createReader(id, markdown, Boolean(onPage));
     let count = 0, timeout;
     const abort = () => finish(null, signal.reason);
     function finish(chat, error) {
@@ -220,6 +251,7 @@ function loadExportFrame(id, path, signal, markdown, progress) {
         }
         const result = read(doc);
         if (!result.pending) return finish(result);
+        if (result.preview?.chatId === id) onPage?.(result.preview);
         if (result.count > count) {
           progress(count = result.count);
           watchdog();

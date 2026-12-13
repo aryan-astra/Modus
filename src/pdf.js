@@ -14,6 +14,7 @@ const pdfStyles = `
 html { background: var(--paper); color: var(--ink); print-color-adjust: exact; -webkit-print-color-adjust: exact }
 body { margin: 0; font: var(--body)/var(--leading) var(--sans); overflow-wrap: anywhere }
 article + article { break-before: page }
+.preview article { height:267mm; overflow:clip }
 header { break-inside: avoid; break-after: avoid }
 .brand { display: flex; align-items: center; gap: 7pt; border-bottom: 1.5pt solid var(--accent); padding-bottom: 9pt;
   color: var(--accent); font: 650 11pt var(--sans); letter-spacing: -.25pt }
@@ -57,7 +58,7 @@ tr { break-inside: avoid }
 @media screen {
   html { background:#e7e7e7 }
   html.preview { overflow:hidden; background:var(--paper) }
-  .preview body { max-height:297mm; overflow:hidden; clip-path:inset(0 0 15mm) }
+  .preview body { height:297mm; overflow:clip }
   body { width:210mm; min-height:297mm; padding:var(--pad); margin:0 auto; background:var(--paper) }
   article + article { margin-top:2em }
 }
@@ -129,7 +130,7 @@ export function renderPdf(conversations, { layout = 'digest', mono = false, prev
     const saved = chat.source && chat.source !== 'DOM' ? '<span>'+pdfEscape(chat.source)+'</span>' : '';
     return '<article><header><div class="brand">'+pdfMark+'Modus</div><h1 class="ctitle" dir="auto">'+
       pdfEscape(chat.title || 'Untitled')+'</h1><div class="meta"><span>'+pdfEscape(date)+'</span><span>'+
-      messages.length+(messages.length === 1 ? ' message' : ' messages')+'</span><span>Model: '+
+      (preview && chat.provisional ? 'Counting messages...' : messages.length+(messages.length === 1 ? ' message' : ' messages'))+'</span><span>Model: '+
       pdfEscape(chat.model || 'Not reported')+'</span>'+saved+'</div></header>'+rows+'</article>';
   }).join('');
   return '<!doctype html><html class="'+style+(mono?' mono':'')+(preview?' preview':'')+'"><head><meta charset="utf-8"><title>'+

@@ -1,3 +1,4 @@
+import { renderPdf } from './pdf.js';
 import { conversationId } from './context-data.js';
 
 const modern = '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]';
@@ -60,6 +61,13 @@ function exportMarkdownNode(node) {
     const fence = '`'.repeat(Math.max(3, ...[...code.textContent.matchAll(/`+/g)].map(match => match[0].length + 1)));
     const language = code.className?.match?.(/(?:^|\s)language-([\w+-]+)/)?.[1] || '';
     return `\n\n${fence}${language}\n${code.textContent.replace(/\n$/, '')}\n${fence}\n\n`;
+  }
+  if (tag === 'TABLE') {
+    const rows = [...node.rows].map(row => [...row.cells].map(cell =>
+      exportMarkdownNode(cell).trim().replace(/\s+/g, ' ').replaceAll('|', '\\|')));
+    if (!rows.length) return '';
+    rows.splice(1, 0, rows[0].map(() => '---'));
+    return '\n\n' + rows.map(row => '| ' + row.join(' | ') + ' |').join('\n') + '\n\n';
   }
   const content = [...node.childNodes].map(exportMarkdownNode).join('');
   if (!content.trim()) return content;
@@ -164,64 +172,8 @@ export function toContextPackage(convo) {
 /**
  * Build HTML for PDF printing.
  */
-export function toPdfHtml(convos) {
-  if (!Array.isArray(convos)) convos = [convos];
-  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const fmtBody = raw => esc(raw).split(/(`{3,}[^\n]*\n[\s\S]*?\n`{3,})/g).map((part, index) => {
-    if (index % 2) {
-      const code = part.slice(part.indexOf('\n') + 1, part.lastIndexOf('\n'));
-      return `<pre class="cb"><code>${code}</code></pre>`;
-    }
-    return part.replace(/`([^`]+)`/g, '<code class="ic">$1</code>')
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*(.+?)\*/g, '<em>$1</em>');
-  }).join('');
-  const date = new Date().toISOString().slice(0, 10);
-  const details = chat => 'Model: ' + esc(chat?.model || 'Not reported') + '<br>Source: ' + esc(chat?.source || 'Modus');
-  const totalMsgs = convos.reduce((a, c) => a + (Array.isArray(c?.messages) ? c.messages.length : 0), 0);
-  const singleTitle = convos.length === 1 ? esc(convos[0]?.title || 'Untitled') : null;
-  const docTitle = singleTitle || 'Modus export';
-  const msgsHtml = convos.map((c, ci) => {
-    const msgList = Array.isArray(c?.messages) ? c.messages : [];
-    const sep = ci > 0 ? '<div class="conv-sep"></div>' : '';
-    const hdr = convos.length > 1
-      ? '<h2 class="ctitle">' + esc(c?.title || 'Untitled') + '</h2><div class="meta">' + details(c) + '</div>' : '';
-    const msgs = msgList.map(m => {
-      const isUser = m?.role === 'user';
-      return '<div class="msg ' + (isUser ? 'mu' : 'ma') + '"><div class="role">' + (isUser ? 'USER' : 'ASSISTANT') + '</div><div class="body">' + fmtBody(m?.markdown || m?.text) + '</div></div>';
-    }).join('');
-    return sep + hdr + '<div class="msgs">' + msgs + '</div>';
-  }).join('');
-  const metaExtra = convos.length > 1 ? '<br>Conversations: ' + convos.length + ' · Messages: ' + totalMsgs : '<br>' + details(convos[0]);
-  const css = [
-    '@page{size:A4;margin:1in}',
-    '*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}',
-    'body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica Neue,Arial,sans-serif;background:#fff;color:#1a1a1a;font-size:12pt;line-height:1.65;-webkit-print-color-adjust:exact;print-color-adjust:exact}',
-    '.page{max-width:680px;margin:0 auto;padding:48px 0}',
-    '.doc-title{font-size:22pt;font-weight:700;color:#000;line-height:1.2}',
-    '.meta{font-size:9pt;color:#888;line-height:1.9;margin-top:12px}',
-    '.divider{border:none;border-top:1px solid #000;margin:20px 0 32px}',
-    '.conv-sep{border:none;border-top:1px solid #d0d0d0;margin:40px 0;page-break-after:always}',
-    '.ctitle{font-size:15pt;font-weight:700;color:#000;margin-bottom:20px;page-break-after:avoid}',
-    '.ctitle+.meta{margin:-12px 0 20px;page-break-after:avoid}',
-    '.msgs{display:block}',
-    '.msg{padding:14px 0 14px 16px;border-left:1px solid rgba(0,0,0,.15);margin-bottom:18px;page-break-inside:avoid}',
-    '.role{font-size:7.5pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;margin-bottom:8px;color:#000}',
-    '.body{color:#1a1a1a;white-space:pre-wrap;word-wrap:break-word;font-size:11pt;line-height:1.65}',
-    'pre.cb{background:#f5f5f5;color:#1a1a1a;border:1px solid #ccc;border-radius:4px;padding:14px 16px;margin:12px 0;font-family:Consolas,Courier New,monospace;font-size:9pt;line-height:1.55;page-break-inside:avoid;white-space:pre-wrap;overflow-wrap:anywhere}',
-    'code.ic{background:#f0f0f0;color:#1a1a1a;padding:1px 5px;border:1px solid #ddd;border-radius:3px;font-family:Consolas,Courier New,monospace;font-size:9pt}',
-    'strong{font-weight:700}em{font-style:italic}',
-    '.footer{margin-top:48px;padding-top:12px;border-top:1px solid #e0e0e0;font-size:8pt;color:#aaa;text-align:center}',
-    '@media print{.page{padding:0;max-width:100%}.conv-sep{page-break-after:always}.msg,pre.cb{break-inside:auto;page-break-inside:auto}.role{break-after:avoid}.body{overflow-wrap:anywhere}}',
-  ].join('\n');
-  return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>' + docTitle + '</title>\n' +
-    '<style>\n' + css + '\n</style></head><body><div class="page">\n' +
-    '<div class="doc-title">' + docTitle + '</div>\n' +
-    '<div class="meta">Exported: ' + date + metaExtra + '</div>\n' +
-    '<hr class="divider">\n' +
-    msgsHtml + '\n' +
-    '<div class="footer">Modus</div>\n' +
-    '</div></body></html>';
+export function toPdfHtml(convos, options) {
+  return renderPdf(Array.isArray(convos) ? convos : [convos], options);
 }
 
 /**

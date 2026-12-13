@@ -2273,8 +2273,9 @@ function dateGroupRow(link, nav, singleRows) {
         !parent.querySelector('h1, h2, h3, h4, [role="heading"]'));
     }
     if (!singleRows.get(parent)) break;
-    if (parent.matches('li, [role="listitem"]') || parent.querySelector(chatActionTriggers)) return parent;
-    if (parent.classList.contains('cgpt-select-row')) row = parent;
+    // A native action wrapper often sits inside a second, per-chat list item.
+    row = parent;
+    if (parent.matches('li, [role="listitem"]')) break;
   }
   return row;
 }
@@ -2296,11 +2297,10 @@ function setupDateGroups() {
     const collapsed = collapsedDates.get(section);
     if (collapsed.has(bucket)) hidden.add(row);
 
-    let before = row.previousElementSibling;
+    const before = row.previousElementSibling;
     const existing = headings.has(before) ? before : null;
-    if (existing) before = existing.previousElementSibling;
-    const contiguous = previous?.bucket === bucket && previous.row === before;
-    previous = { bucket, row };
+    const contiguous = previous?.bucket === bucket && previous.section === section;
+    previous = { bucket, section };
     if (contiguous) continue;
 
     let heading = existing;

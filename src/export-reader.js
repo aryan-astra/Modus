@@ -21,7 +21,7 @@ function scrollArea(node) {
 export function readTranscript(markdown = true) {
   const { model, textTurns, olderPages } = getInspectorSnapshot();
   const virtual = document.querySelector('main [data-virtualized-turn]');
-  if (olderPages || (virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
+  if (olderPages || (!textTurns && virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
   const chat = extractFromDOM(document, model, { markdown });
   if (!chat?.messages.length || !completeText(chat.messages, textTurns)) return null;
   if (model && !textTurns && !chat.messages.some(m => m.role === 'assistant')) return null;
@@ -65,8 +65,15 @@ function createReader(id, markdown) {
       return chat;
     }
     if (!area || keys.some(key => !key) || keys.length !== turns.length) return pending;
-    // Refuse a discontinuous jump instead of silently omitting messages.
-    if (started && !keys.some(key => cache.has(key))) return pending;
+    // A late page insertion can move the viewport into an older, very tall
+    // turn. Find the boundary with the known window before accepting text.
+    if (started && !keys.some(key => cache.has(key))) {
+      const tail = last.closest('[data-virtualized-turn]') || last;
+      const bottom = tail.getBoundingClientRect().bottom - area.getBoundingClientRect().top;
+      area.scrollTop += Math.max(area.clientHeight * .45, bottom - area.clientHeight * .55);
+      topSince = null;
+      return pending;
+    }
     if (!started && facts.textTurns?.assistant && !chat.messages.some(m => m.role === 'assistant')) return pending;
     started = true;
     for (let i = keys.length - 1; i >= 0; i--) {
@@ -144,6 +151,7 @@ function requestExportTab(id, path, signal, markdown, progress) {
       signal.removeEventListener('abort', abort);
       port.disconnect();
       if (chat?.chatId === id && chat.messages?.length) resolve(chat);
+      else if (chat?.error === 'incomplete') reject(new DOMException('Chat stopped rendering in the background', 'NetworkError'));
       else if (chat?.error === 'unavailable') reject(new DOMException('Export tab unavailable', 'NetworkError'));
       else if (chat?.error === 'timeout') reject(new DOMException('ChatGPT did not finish loading the messages. Try again later.', 'TimeoutError'));
       else if (chat?.error === 'closed') reject(new Error('The loading tab closed. Retry to reopen it.'));
@@ -167,7 +175,7 @@ function loadExportFrame(id, path, signal, markdown, progress) {
     frame.setAttribute('aria-hidden', 'true');
     frame.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;border:0;pointer-events:none;opacity:0';
     const read = createReader(id, markdown);
-    let count = 0;
+    let count = 0, timeout;
     const abort = () => finish(null, signal.reason);
     function finish(chat, error) {
       clearInterval(poll);
@@ -186,13 +194,20 @@ function loadExportFrame(id, path, signal, markdown, progress) {
         }
         const result = read(doc);
         if (!result.pending) return finish(result);
-        if (result.count > count) progress(count = result.count);
+        if (result.count > count) {
+          progress(count = result.count);
+          watchdog();
+        }
       } catch (error) {
         finish(null, error);
       }
     }
     const poll = setInterval(sample, 180);
-    const timeout = setTimeout(() => finish(null, new Error('ChatGPT did not load the full transcript. Retry the export.')), 30000);
+    function watchdog() {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => finish(null, new Error('ChatGPT stopped loading earlier messages. No partial file was created.')), 15000);
+    }
+    watchdog();
     signal.addEventListener('abort', abort, { once: true });
     try {
       frame.src = location.origin + path;

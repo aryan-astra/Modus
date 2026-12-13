@@ -316,7 +316,7 @@ it('assembles overlapping virtual windows once in order, including late previous
   doc.write('<main style="overflow-y:auto"></main>');
   doc.close();
   const area = doc.querySelector('main');
-  let top = 1600;
+  let top = 1600, jumped = false, recovered = false;
   const paint = start => {
     area.innerHTML = Array.from({ length: 3 }, (_, i) => {
       const n = start + i;
@@ -329,6 +329,18 @@ it('assembles overlapping virtual windows once in order, including late previous
     scrollTop: {
       get: () => top,
       set: value => {
+        if (!value && !jumped) {
+          jumped = true;
+          top = 100;
+          paint(0);
+          return;
+        }
+        if (jumped && value > top) {
+          recovered = true;
+          top = 400;
+          paint(2);
+          return;
+        }
         top = value;
         paint(1 + value / 400);
         if (!value) window.setTimeout(() => paint(0), 450);
@@ -339,6 +351,7 @@ it('assembles overlapping virtual windows once in order, including late previous
   await until(() => sheet.textContent.includes('6 messages'));
   await until(() => downloaded.length);
   const text = await downloaded[0].text();
+  assert.equal(recovered, true);
   assert.deepEqual(text.match(/(?:Question|Answer) [0-9]/g), Array.from({ length: 8 }, (_, n) => ['Question ' + n, 'Answer ' + n]).flat());
   assert.equal(window.location.pathname, '/c/current');
   assert.equal(window.document.querySelector('iframe'), null);

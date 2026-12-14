@@ -934,6 +934,7 @@ function _showExportModal(ids) {
         <p role="status" class="cgpt-export-status" hidden></p>
         <label class="cgpt-use-saved" hidden><input type="checkbox"> Allow saved copies for unavailable chats</label>
         <button class="cgpt-ui-button cgpt-is-primary" type="submit">${modusIcon('download')}<span>Download .md</span></button>
+        <button class="cgpt-ui-button cgpt-print-file" hidden type="submit">Download printable HTML</button>
       </footer>
     </form>`;
 
@@ -945,6 +946,7 @@ function _showExportModal(ids) {
   const close = dialog.querySelector('.cgpt-export-close');
   const backup = dialog.querySelector('.cgpt-use-saved');
   let controller;
+  const printFile = form.querySelector('.cgpt-print-file');
   const submitLabel = submit.querySelector('span');
   let format = exportFormats[0];
   const pdf = createPdfOptions(form, selected.length > 1);
@@ -1031,6 +1033,7 @@ function _showExportModal(ids) {
       const split = form.querySelector('.cgpt-pdf-split');
       if (split) split.disabled = false;
       pdf.show(option.id === 'pdf');
+      printFile.hidden = option.id !== 'pdf';
       submitLabel.textContent = buttonText();
       state.hidden = true;
       if (option.id === 'pdf') loadPreview();
@@ -1054,9 +1057,10 @@ function _showExportModal(ids) {
     if (submit.disabled || !event.isTrusted) return;
     controller = new AbortController();
     const { signal } = controller;
+    const offline = event.submitter === printFile;
     let advance = false;
     try {
-      submit.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = true;
+      submit.disabled = printFile.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = true;
       close.setAttribute('aria-label', 'Cancel export');
       submitLabel.textContent = 'Preparing export';
       state.hidden = false;
@@ -1077,12 +1081,20 @@ function _showExportModal(ids) {
           throw failure.error;
         }
         readyChats = results.map(result => result.chat);
-        if (navigator.userActivation?.isActive === false) {
+        if (!offline && navigator.userActivation?.isActive === false) {
           state.textContent = 'PDF ready. Open the print view and choose Save as PDF.';
           return;
         }
       }
-      await printHtml(toPdfHtml(readyChats, pdf.options()), signal);
+      const html = toPdfHtml(readyChats, pdf.options());
+      if (offline) {
+        downloadBlob(html, 'Modus-report-' + (index + 1) + '.html', 'text/html');
+      } else {
+        state.hidden = false;
+        state.textContent = 'Choose Save as PDF in the print dialog.';
+        submitLabel.textContent = 'Opening print dialog';
+        await printHtml(html, signal);
+      }
       signal.throwIfAborted();
       if (separate() && index + 1 < selected.length) {
         index++;
@@ -1096,7 +1108,7 @@ function _showExportModal(ids) {
       state.classList.add('cgpt-export-error');
     } finally {
       controller = null;
-      submit.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = false;
+      submit.disabled = printFile.disabled = fields.disabled = pdf.panel.disabled = backup.querySelector('input').disabled = false;
       close.setAttribute('aria-label', 'Close export');
       if (advance) {
         readyChats = null;

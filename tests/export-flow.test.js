@@ -579,3 +579,18 @@ it('offers a printable full report if the host silently ignores print', async t 
   assert.match(await downloaded[0].text(), /Original page/);
   assert.match(window.document.querySelector('.cgpt-file-ready').textContent, /Open the HTML/);
 });
+
+it('can save the entire printable layout without calling print', async t => {
+  const { select, window, created, downloaded } = await exportPage(t, { format:'pdf' });
+  const sheet = select('other','current');
+  sheet.querySelector('[value=combined]').click();
+  sheet.querySelector('[value=folio]').click();
+  sheet.querySelector('.cgpt-print-file').click();
+  await until(() => downloaded.length);
+  assert.equal(created.length, 1);
+  assert.match(downloaded[0].type, /^text\/html/);
+  const html = await downloaded[0].text();
+  assert.match(html, /class="folio"/);
+  assert.match(html, /Original page[\s\S]*Fresh other/);
+  assert.ok(window.document.querySelector('.cgpt-file-ready[open]'));
+});

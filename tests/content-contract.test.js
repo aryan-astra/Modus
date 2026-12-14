@@ -819,12 +819,14 @@ it('keeps the standalone Pro Space action in the strip across sidebar updates', 
     '<div id="space"><div><a href="/spaces">Space</a></div><button aria-label="Create in Space">+</button></div>' +
     '<h2>Pinned</h2><a href="/c/a">Sample</a></nav><main></main>';
   const row = document.getElementById('space');
+  const nav = row.closest('nav');
   let calls = 0;
   row.querySelector('button').onclick = () => calls++;
   window.eval(content);
   const grid = await waitFor(() => document.querySelector('#cgpt-icon-grid'));
   assert.deepEqual([...grid.children].map(b => b.title), ['Plugins','Space','Create in Space']);
   assert.equal(row.dataset.cgptGridHidden, '1');
+  assert.equal(nav.dataset.modusCompact, '1');
   grid.lastChild.click();
   assert.equal(calls, 1);
   row.after(document.createElement('div'));
@@ -832,4 +834,5 @@ it('keeps the standalone Pro Space action in the strip across sidebar updates', 
   assert.equal(document.querySelector('#cgpt-icon-grid'), grid);
   listeners[0]({ compactSidebar: { newValue: false } }, 'local');
   assert.equal(row.hasAttribute('data-cgpt-grid-hidden'), false);
+  assert.equal(nav.hasAttribute('data-modus-compact'), false);
 });

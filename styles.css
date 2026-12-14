@@ -181,17 +181,43 @@
 #cgpt-top-inspector:has(.cgpt-topbtn[aria-expanded="true"]) .cgpt-context-warning { display: none; }
 .cgpt-context-warning button { margin-inline-start: auto; padding: 0 8px; color: inherit; cursor: pointer; }
 
+/* Compact only the history pane that contains the shortcut strip.
+   Keep ChatGPT's own section gap token so its drop zones stay aligned. */
+[data-modus-compact] [data-app-action-sidebar-scroll] {
+  --sidebar-section-gap: 6px;
+}
+[data-modus-compact] [data-app-action-sidebar-section] {
+  --height-token-row: 30px;
+  --padding-row-y: 3px;
+}
+[data-modus-compact] [data-sidebar-archive-motion]:has([data-app-action-sidebar-section-toggle]) {
+  min-height: 28px;
+}
+[data-modus-compact] [data-app-action-sidebar-section-toggle] {
+  height: 28px;
+}
+[data-modus-compact] [data-sidebar-archive-chatgpt-id] {
+  height: 30px;
+  padding-block: 3px;
+}
+[data-modus-compact] .cgpt-select-control {
+  height: 30px;
+}
+[data-modus-compact] .cgpt-dg-hdr {
+  min-height: 23px;
+  padding-block: 1px;
+}
 #cgpt-icon-grid {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
-  padding: 0 6px;
-  margin: 2px 0;
+  gap: 2px;
+  padding: 0 5px;
+  margin: 1px 0;
   list-style: none;
 }
 [data-cgpt-grid-hidden], .cgpt-dg-hidden { display: none !important; }
-.cgpt-grid-btn { width: 33px; height: 33px; min-height: 33px; padding: 0; border-radius: 8px; }
+.cgpt-grid-btn { width: 31px; height: 31px; min-height: 31px; padding: 0; border-radius: 8px; }
 .cgpt-grid-btn span { display: none; }
 [data-cgpt-explore-source] {
   position: fixed !important;

@@ -25,7 +25,8 @@ function transcriptArea(doc) {
 }
 
 function rotating(doc) {
-  return doc.querySelector('[data-virtualized-turn]');
+  const first = transcriptTurns(doc)[0];
+  return first?.closest('[data-virtualized-turn]') || first?.closest('[data-chatgpt-search-unit-key], [data-message-id]');
 }
 export function readTranscript(markdown = true) {
   const { model, textTurns, olderPages } = getInspectorSnapshot();
@@ -46,7 +47,7 @@ function openingPage(chat, messages) {
 }
 
 export function mountedOpening(id) {
-  if (conversationId(location.pathname) !== id || document.querySelector('[data-virtualized-turn], [data-testid="stop-button"]')) return;
+  if (conversationId(location.pathname) !== id || (rotating(document) && transcriptArea(document)) || document.querySelector('[data-testid="stop-button"]')) return;
   const facts = getInspectorSnapshot();
   if (facts.olderPages || transcriptTurns(document).length <= 16) return;
   const chat = extractFromDOM(document, facts.model, { limit:16 });
@@ -66,9 +67,9 @@ function createReader(id, markdown, preview, local = false) {
     const turns = transcriptTurns(doc);
     if (!turns.length) { previous = topSince = null; return pending; }
     const first = turns[0], last = turns[turns.length - 1];
-    const virtual = first.closest('[data-virtualized-turn]') || rotating(doc);
+    const virtual = rotating(doc);
     const area = (virtual || facts.olderPages || started) && scrollArea(virtual || first);
-    if (preview && !virtual && !facts.olderPages) {
+    if (preview && !area && !facts.olderPages) {
       const opening = extractFromDOM(doc, facts.model, { limit:16 });
       if (opening?.chatId === id && opening.messages.length) {
         pending.preview = openingPage(opening, opening.messages);
@@ -111,7 +112,7 @@ function createReader(id, markdown, preview, local = false) {
     if (!started && facts.textTurns?.assistant && !chat.messages.some(m => m.role === 'assistant')) return pending;
     started = true;
     for (let i = keys.length - 1; i >= 0; i--) {
-      if (!cache.has(keys[i])) reverse.push(chat.messages[i]);
+      if (!cache.has(keys[i])) reverse.push(keys[i]);
       cache.set(keys[i], chat.messages[i]);
     }
     pending.count = cache.size;
@@ -123,16 +124,17 @@ function createReader(id, markdown, preview, local = false) {
     }
     // Reaching the top can trigger ChatGPT's previous-page load.
     topSince ??= now;
-    if (!completeText(reverse, facts.textTurns)) return pending;
+    const ordered = reverse.slice().reverse().map(key => cache.get(key));
+    if (!completeText(ordered, facts.textTurns)) return pending;
     if (facts.olderPages && facts.textTurns && reverse.length <= facts.textTurns.user + facts.textTurns.assistant) return pending;
     if (now - topSince < 1800) {
       if (preview) {
-        pending.preview = openingPage(chat, reverse.slice(-16).reverse());
+        pending.preview = openingPage(chat, ordered);
         preview = false;
       }
       return pending;
     }
-    return { ...chat, messages: reverse.slice().reverse(), messageCount: reverse.length };
+    return { ...chat, messages: ordered, messageCount: ordered.length };
   };
 }
 

@@ -30,22 +30,30 @@ export function extractFromDOM(doc = document, model = null, { keys, markdown: r
       node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
     const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');
     if (id && seen.has(id)) continue;
-    if (id && cache?.has(id)) {
-      seen.add(id);
-      keys.push(id);
-      msgs.push(cache.get(id));
-      continue;
-    }
-    const source = role === 'user'
-      ? node.querySelector('[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]')
-      : node.querySelector('[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]');
-    if (!source && modernTurn) continue;
-    const body = source || node;
-    const text = (body.innerText || body.textContent || '').trim();
+    const selectors = role === 'user'
+      ? '[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]'
+      : '[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]';
+    // A single answer can have sibling text blocks. Keep their outermost
+    // containers in DOM order so nested Markdown never duplicates text.
+    const bodies = Array.from(node.querySelectorAll(selectors)).filter(body => {
+      const parent = body.parentElement?.closest(selectors);
+      return !parent || !node.contains(parent);
+    });
+    if (!bodies.length && modernTurn) continue;
+    if (!bodies.length) bodies.push(node);
+    const text = bodies.map(body => (body.innerText || body.textContent || '').trim()).filter(Boolean).join('\n\n');
     if (!text) continue;
     if (id) seen.add(id);
     keys?.push(id);
-    const markdown = rich && role === 'assistant' ? exportMarkdownNode(body).trim() : '';
+    // ChatGPT can mount a prefix and render the rest on the next scroll.
+    // Reuse formatted output only when unchanged, or when a previously
+    // complete reply collapses back to a prefix as it leaves the viewport.
+    const prior = id && cache?.get(id);
+    if (prior && prior.text.startsWith(text)) {
+      msgs.push(prior);
+      continue;
+    }
+    const markdown = rich && role === 'assistant' ? bodies.map(exportMarkdownNode).join('\n\n').trim() : '';
     msgs.push({ role, text, ...(markdown && markdown !== text ? { markdown } : {}) });
   }
   return {

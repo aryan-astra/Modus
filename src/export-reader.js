@@ -17,11 +17,11 @@ function scrollArea(node) {
   return root?.clientHeight && root.scrollHeight > root.clientHeight + 2 ? root : null;
 }
 
-// Never scroll the user's tab. The helper collects a rotating list instead.
+// Prefer the mounted transcript whenever it covers the expected turns.
 export function readTranscript(markdown = true) {
   const { model, textTurns, olderPages } = getInspectorSnapshot();
   const virtual = document.querySelector('main [data-virtualized-turn]');
-  if (olderPages || (!textTurns && virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
+  if (olderPages || (!(textTurns?.user || textTurns?.assistant) && virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
   const chat = extractFromDOM(document, model, { markdown });
   if (!chat?.messages.length || !completeText(chat.messages, textTurns)) return null;
   if (model && !textTurns && !chat.messages.some(m => m.role === 'assistant')) return null;
@@ -45,7 +45,7 @@ export function mountedOpening(id) {
   if (chat?.messages.length) return openingPage(chat, chat.messages);
 }
 
-function createReader(id, markdown, preview) {
+function createReader(id, markdown, preview, local = false) {
   const cache = new Map();
   const reverse = [];
   let started = false, previous, settledAt, topSince;
@@ -77,10 +77,12 @@ function createReader(id, markdown, preview) {
       topSince = null;
       return pending;
     }
-    if (now - settledAt < (started ? 100 : 350)) return pending;
+    if (now - settledAt < (local ? 40 : started ? 100 : 350)) return pending;
     const keys = [];
     const chat = extractFromDOM(doc, facts.model, { keys, markdown, cache });
     if (chat?.chatId !== id || !chat.messages.length) return pending;
+    if (area && !started && !facts.olderPages && (facts.textTurns?.user || facts.textTurns?.assistant) &&
+        completeText(chat.messages, facts.textTurns)) return chat;
     if (!area && !started) {
       if (facts.olderPages || !completeText(chat.messages, facts.textTurns)) return pending;
       if ((facts.model || doc !== document) && !facts.textTurns && !chat.messages.some(m => m.role === 'assistant')) return pending;
@@ -124,6 +126,36 @@ function createReader(id, markdown, preview) {
   };
 }
 
+// The export dialog makes the underlying chat inert. Walk its mounted
+// windows locally, restoring the viewport even on cancellation or failure.
+async function readOpenChat(id, signal, markdown, progress, onPage) {
+  const area = scrollArea(document.querySelector('main [data-virtualized-turn]'));
+  const position = area?.scrollTop;
+  const atEnd = area && area.scrollHeight - area.clientHeight - position <= 3;
+  const read = createReader(id, markdown, Boolean(onPage), true);
+  let count = 0, changed = Date.now();
+  try {
+    while (conversationId(location.pathname) === id) {
+      signal.throwIfAborted();
+      if (document.querySelector('[data-testid="stop-button"]')) throw new Error('Wait for the reply to finish before exporting.');
+      const result = read(document, getInspectorSnapshot());
+      if (!result.pending) return result;
+      if (result.preview) onPage?.(result.preview);
+      if (result.count > count) {
+        progress(count = result.count);
+        changed = Date.now();
+      }
+      if (Date.now() - changed > (area ? 4500 : 1500)) break;
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    return null;
+  } finally {
+    if (area?.isConnected && conversationId(location.pathname) === id) {
+      area.scrollTop = atEnd ? area.scrollHeight : position;
+    }
+  }
+}
+
 let readingForExport = false;
 let pageReader;
 function readExportPage(id, markdown, preview) {
@@ -147,6 +179,13 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
 
 export async function loadExportChat(id, path, signal, retrying, markdown = true, progress = () => {}, onPage) {
   try {
+    if (conversationId(location.pathname) === id) {
+      const chat = await readOpenChat(id, signal, markdown, progress, onPage);
+      signal.throwIfAborted();
+      if (chat) return chat;
+      retrying();
+      return loadExportFrame(id, path, signal, markdown, progress, onPage);
+    }
     if (!chrome.runtime.connect) return loadExportFrame(id, path, signal, markdown, progress, onPage);
     try {
       return await requestExportTab(id, path, signal, markdown, progress, onPage);

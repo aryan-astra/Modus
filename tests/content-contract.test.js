@@ -810,3 +810,26 @@ it('compacts Pro tools including split Space rows and keeps the native menu and 
   listeners[0]({ compactSidebar: { newValue: false } }, 'local');
   assert.equal(document.querySelector('[data-cgpt-explore-source], [data-cgpt-grid-hidden]'), null);
 });
+
+it('keeps the standalone Pro Space action in the strip across sidebar updates', async t => {
+  const { dom, window, listeners } = fakePage('/');
+  t.after(() => dom.window.close());
+  const { document } = window;
+  document.body.innerHTML = '<nav aria-label="Chat history"><button>New chat</button><a href="/plugins">Plugins</a>' +
+    '<div id="space"><div><a href="/spaces">Space</a></div><button aria-label="Create in Space">+</button></div>' +
+    '<h2>Pinned</h2><a href="/c/a">Sample</a></nav><main></main>';
+  const row = document.getElementById('space');
+  let calls = 0;
+  row.querySelector('button').onclick = () => calls++;
+  window.eval(content);
+  const grid = await waitFor(() => document.querySelector('#cgpt-icon-grid'));
+  assert.deepEqual([...grid.children].map(b => b.title), ['Plugins','Space','Create in Space']);
+  assert.equal(row.dataset.cgptGridHidden, '1');
+  grid.lastChild.click();
+  assert.equal(calls, 1);
+  row.after(document.createElement('div'));
+  await new Promise(resolve => window.requestAnimationFrame(resolve));
+  assert.equal(document.querySelector('#cgpt-icon-grid'), grid);
+  listeners[0]({ compactSidebar: { newValue: false } }, 'local');
+  assert.equal(row.hasAttribute('data-cgpt-grid-hidden'), false);
+});

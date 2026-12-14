@@ -527,6 +527,11 @@ it('reads virtualized windows on the active page once and restores the viewport'
     scrollTop: { get: () => top, set: value => { top = Math.min(value, 1600); paint(); } },
   });
   paint();
+  // The observer sees only the current batch, even though older turns exist.
+  window.dispatchEvent(new window.MessageEvent('message', {
+    source: window, origin, data: { source:'cgpt-modus-net', kind:'conversation', phase:'data',
+      id:'current', at:Date.now(), request:1, revision:1, data:{ textTurns:{ user:3, assistant:0 } } },
+  }));
   select('current');
   await until(() => downloaded.length);
   assert.equal(top, 800);

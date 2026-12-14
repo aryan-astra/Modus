@@ -599,3 +599,27 @@ it('can save the entire printable layout without calling print', async t => {
   assert.match(html, /Original page[\s\S]*Fresh other/);
   assert.ok(window.document.querySelector('.cgpt-file-ready[open]'));
 });
+
+it('updates a prefix as an overlapping reply fills in, without relying on a virtualization attribute', async t => {
+  const { window, select, downloaded, created } = await exportPage(t, { format:'txt' });
+  const area = window.document.querySelector('main');
+  area.style.overflowY = 'auto';
+  let top = 800;
+  const paint = () => {
+    area.innerHTML = (top ? '' : '<div data-message-id="a" data-message-role="user">Opening</div>') +
+      '<div data-chatgpt-search-unit-key="b:assistant"><div data-response-body><span class="markdown">Prefix</span></div>' +
+      (top ? '' : '<div data-response-body>Rest of the reply</div>') + '</div>' +
+      (top ? '<div data-message-id="c" data-message-role="user">Ending</div>' : '');
+  };
+  Object.defineProperties(area, {
+    clientHeight: { value: 1000 }, scrollHeight: { value: 1800 },
+    scrollTop: { get: () => top, set: value => { top = Math.min(value, 800); paint(); } },
+  });
+  paint();
+  select('current');
+  await until(() => downloaded.length);
+  const text = await downloaded[0].text();
+  assert.match(text, /Opening[\s\S]*Prefix\n\nRest of the reply[\s\S]*Ending/);
+  assert.equal(text.match(/Prefix/g).length, 1);
+  assert.deepEqual(created, []);
+});

@@ -690,22 +690,30 @@ function extractFromDOM(doc = document, model = null, { keys, markdown: rich = t
       node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
     const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');
     if (id && seen.has(id)) continue;
-    if (id && cache?.has(id)) {
-      seen.add(id);
-      keys.push(id);
-      msgs.push(cache.get(id));
-      continue;
-    }
-    const source = role === 'user'
-      ? node.querySelector('[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]')
-      : node.querySelector('[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]');
-    if (!source && modernTurn) continue;
-    const body = source || node;
-    const text = (body.innerText || body.textContent || '').trim();
+    const selectors = role === 'user'
+      ? '[data-user-message-bubble], [data-submit-message-animation-target], [data-message-content]'
+      : '[data-response-body], [data-markdown-text-style], .markdown, [data-message-content]';
+    // A single answer can have sibling text blocks. Keep their outermost
+    // containers in DOM order so nested Markdown never duplicates text.
+    const bodies = Array.from(node.querySelectorAll(selectors)).filter(body => {
+      const parent = body.parentElement?.closest(selectors);
+      return !parent || !node.contains(parent);
+    });
+    if (!bodies.length && modernTurn) continue;
+    if (!bodies.length) bodies.push(node);
+    const text = bodies.map(body => (body.innerText || body.textContent || '').trim()).filter(Boolean).join('\n\n');
     if (!text) continue;
     if (id) seen.add(id);
     keys?.push(id);
-    const markdown = rich && role === 'assistant' ? exportMarkdownNode(body).trim() : '';
+    // ChatGPT can mount a prefix and render the rest on the next scroll.
+    // Reuse formatted output only when unchanged, or when a previously
+    // complete reply collapses back to a prefix as it leaves the viewport.
+    const prior = id && cache?.get(id);
+    if (prior && prior.text.startsWith(text)) {
+      msgs.push(prior);
+      continue;
+    }
+    const markdown = rich && role === 'assistant' ? bodies.map(exportMarkdownNode).join('\n\n').trim() : '';
     msgs.push({ role, text, ...(markdown && markdown !== text ? { markdown } : {}) });
   }
   return {
@@ -977,7 +985,8 @@ function transcriptArea(doc) {
 }
 
 function rotating(doc) {
-  return doc.querySelector('[data-virtualized-turn]');
+  const first = transcriptTurns(doc)[0];
+  return first?.closest('[data-virtualized-turn]') || first?.closest('[data-chatgpt-search-unit-key], [data-message-id]');
 }
 function readTranscript(markdown = true) {
   const { model, textTurns, olderPages } = getInspectorSnapshot();
@@ -998,7 +1007,7 @@ function openingPage(chat, messages) {
 }
 
 function mountedOpening(id) {
-  if (conversationId(location.pathname) !== id || document.querySelector('[data-virtualized-turn], [data-testid="stop-button"]')) return;
+  if (conversationId(location.pathname) !== id || (rotating(document) && transcriptArea(document)) || document.querySelector('[data-testid="stop-button"]')) return;
   const facts = getInspectorSnapshot();
   if (facts.olderPages || transcriptTurns(document).length <= 16) return;
   const chat = extractFromDOM(document, facts.model, { limit:16 });
@@ -1018,9 +1027,9 @@ function createReader(id, markdown, preview, local = false) {
     const turns = transcriptTurns(doc);
     if (!turns.length) { previous = topSince = null; return pending; }
     const first = turns[0], last = turns[turns.length - 1];
-    const virtual = first.closest('[data-virtualized-turn]') || rotating(doc);
+    const virtual = rotating(doc);
     const area = (virtual || facts.olderPages || started) && scrollArea(virtual || first);
-    if (preview && !virtual && !facts.olderPages) {
+    if (preview && !area && !facts.olderPages) {
       const opening = extractFromDOM(doc, facts.model, { limit:16 });
       if (opening?.chatId === id && opening.messages.length) {
         pending.preview = openingPage(opening, opening.messages);
@@ -1063,7 +1072,7 @@ function createReader(id, markdown, preview, local = false) {
     if (!started && facts.textTurns?.assistant && !chat.messages.some(m => m.role === 'assistant')) return pending;
     started = true;
     for (let i = keys.length - 1; i >= 0; i--) {
-      if (!cache.has(keys[i])) reverse.push(chat.messages[i]);
+      if (!cache.has(keys[i])) reverse.push(keys[i]);
       cache.set(keys[i], chat.messages[i]);
     }
     pending.count = cache.size;
@@ -1075,16 +1084,17 @@ function createReader(id, markdown, preview, local = false) {
     }
     // Reaching the top can trigger ChatGPT's previous-page load.
     topSince ??= now;
-    if (!completeText(reverse, facts.textTurns)) return pending;
+    const ordered = reverse.slice().reverse().map(key => cache.get(key));
+    if (!completeText(ordered, facts.textTurns)) return pending;
     if (facts.olderPages && facts.textTurns && reverse.length <= facts.textTurns.user + facts.textTurns.assistant) return pending;
     if (now - topSince < 1800) {
       if (preview) {
-        pending.preview = openingPage(chat, reverse.slice(-16).reverse());
+        pending.preview = openingPage(chat, ordered);
         preview = false;
       }
       return pending;
     }
-    return { ...chat, messages: reverse.slice().reverse(), messageCount: reverse.length };
+    return { ...chat, messages: ordered, messageCount: ordered.length };
   };
 }
 

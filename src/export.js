@@ -183,7 +183,6 @@ export function toPdfHtml(convos, options) {
  * Download a blob with the given filename.
  */
 export function downloadBlob(content, filename, mime) {
-
   const blob = new Blob([content], { type: mime + ';charset=utf-8' });
   // A download click can be cancelled by the host without notifying the page.
   // Keep the exact file available until dismissed, without persisting chats.
@@ -218,7 +217,7 @@ export function downloadBlob(content, filename, mime) {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     }
-    status.textContent = mime === 'text/html' ? 'Print unavailable. Open the HTML file to print.' : 'Download requested. Missing file?';
+    status.textContent = mime === 'text/html' ? 'Open the HTML file to print or save as PDF.' : 'Download requested. Missing file?';
   }
   action('Retry', download);
   if (typeof window.showSaveFilePicker === 'function') action('Save as', async () => {
@@ -252,7 +251,8 @@ export function downloadBlob(content, filename, mime) {
   action('Done', () => box.close());
   box.addEventListener('close', () => box.remove(), { once:true });
   (document.fullscreenElement || document.body).append(box);
-  box.show();
+  if (mime === 'text/html') box.showModal();
+  else box.show();
   try { download(); } catch { status.textContent = 'Download blocked. Try another option.'; }
 }
 

@@ -462,3 +462,13 @@ a.cgpt-bulk-item:has(> .cgpt-select-control):is(:hover,:focus-within,:has(input.
   .cgpt-pdf-active .cgpt-export-footer { position: sticky; bottom: 0; background: var(--cgpt-bg); padding: 8px; border-radius: 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .cgpt-layouts label { transition: none; } }
+
+dialog.cgpt-file-ready[open] {
+  position: fixed; inset: auto 0 24px; margin: auto; z-index: 2147483647;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  width: fit-content; max-width: calc(100vw - 24px); padding: 7px 10px;
+  border: 0; border-radius: 18px; gap: 4px;
+}
+.cgpt-file-ready p { margin: 0 8px; font-size: 13px; }
+.cgpt-file-ready button { padding: 7px 10px; font-size: 13px; }
+.cgpt-file-ready button:last-of-type { color: var(--cgpt-invert); background: var(--cgpt-fill); }

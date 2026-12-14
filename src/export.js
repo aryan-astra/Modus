@@ -183,11 +183,77 @@ export function toPdfHtml(convos, options) {
  * Download a blob with the given filename.
  */
 export function downloadBlob(content, filename, mime) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([content], { type: mime + ';charset=utf-8' }));
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+
+  const blob = new Blob([content], { type: mime + ';charset=utf-8' });
+  // A download click can be cancelled by the host without notifying the page.
+  // Keep the exact file available until dismissed, without persisting chats.
+  document.querySelector('.cgpt-file-ready')?.remove();
+  const box = document.createElement('dialog');
+  box.className = 'cgpt-surface cgpt-glass cgpt-file-ready';
+  box.setAttribute('aria-label', 'Export ready');
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  box.append(status);
+  function action(label, run) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.className = 'cgpt-ui-button';
+    button.addEventListener('click', async event => {
+      if (!event.isTrusted || button.disabled) return;
+      button.disabled = true;
+      try { await run(); }
+      catch (error) {
+        status.textContent = error.name === 'AbortError' ? 'Save canceled' : 'Unavailable here. Try another option.';
+      } finally { button.disabled = false; }
+    });
+    box.append(button);
+  }
+  function download() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    box.append(a);
+    try { a.click(); } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    status.textContent = 'Download requested. Missing file?';
+  }
+  action('Retry', download);
+  if (typeof window.showSaveFilePicker === 'function') action('Save as', async () => {
+    const handle = await window.showSaveFilePicker({ suggestedName: filename });
+    const writer = await handle.createWritable();
+    try {
+      await writer.write(blob);
+      await writer.close();
+      status.textContent = 'File saved';
+    } catch (error) {
+      await writer.abort().catch(() => {});
+      throw error;
+    }
+  });
+  action('Copy', async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      status.textContent = 'Copied to clipboard';
+    } catch {
+      const host = document.createElement('div');
+      box.append(host);
+      const field = document.createElement('textarea');
+      host.attachShadow({ mode:'closed' }).append(field);
+      field.value = content;
+      field.select();
+      const copied = document.execCommand?.('copy');
+      if (copied) host.remove();
+      status.textContent = copied ? 'Copied to clipboard' : 'Press Ctrl+C or Cmd+C to copy';
+    }
+  });
+  action('Done', () => box.close());
+  box.addEventListener('close', () => box.remove(), { once:true });
+  (document.fullscreenElement || document.body).append(box);
+  box.show();
+  try { download(); } catch { status.textContent = 'Download blocked. Try another option.'; }
 }
 
 /**

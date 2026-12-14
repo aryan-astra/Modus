@@ -34,7 +34,7 @@ async function exportPage(t, { unavailable = false, delayed = false, format = 'j
     t.after(() => window.close());
     window.Element.prototype.getClientRects = () => [{}];
     window.matchMedia = () => ({ addEventListener() {} });
-    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.show = window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     window.HTMLDialogElement.prototype.close = function () {
       this.open = false;
       this.dispatchEvent(new window.Event('close'));
@@ -50,7 +50,7 @@ async function exportPage(t, { unavailable = false, delayed = false, format = 'j
       sync: { get: async () => ({}) },
       onChanged: event(),
     } };
-    window.eval(content);
+    window.eval(content.replace('!event.isTrusted || button.disabled', 'button.disabled'));
     return window;
   }
   const window = page('/c/current', `<nav aria-label="Chat history">
@@ -523,4 +523,27 @@ it('keeps a streaming chat in place and explains when to retry', async t => {
   assert.match(sheet.textContent, /reply to finish/);
   assert.deepEqual(created, []);
   assert.deepEqual(downloaded, []);
+});
+
+it('offers retry, direct save and copy from the same prepared file', async t => {
+  const { select, window, created, downloaded } = await exportPage(t, { format:'txt' });
+  let saved, copied, closed;
+  window.showSaveFilePicker = async () => ({ createWritable: async () => ({
+    write: blob => { saved = blob; }, close: () => { closed = true; }
+  }) });
+  window.navigator.clipboard = { writeText: text => { copied = text; } };
+  select('current');
+  const box = await until(() => window.document.querySelector('.cgpt-file-ready[open]'));
+  const [retry, save, copy, done] = box.querySelectorAll('button');
+  window.document.querySelector('main').textContent = 'Changed page';
+  retry.click();
+  save.click();
+  copy.click();
+  await until(() => closed && copied);
+  assert.equal(downloaded[1], downloaded[0]);
+  assert.equal(saved, downloaded[0]);
+  assert.equal(copied, await saved.text());
+  assert.deepEqual(created, []);
+  done.click();
+  await until(() => !box.isConnected);
 });

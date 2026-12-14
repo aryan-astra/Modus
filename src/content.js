@@ -556,6 +556,7 @@ const compactItems = {
   explore: ['Explore', 'compass'],
 };
 let compactSources = [];
+let compactRoot;
 const menuObservers = new Set();
 
 function _sidebarRow(element) {
@@ -563,6 +564,8 @@ function _sidebarRow(element) {
 }
 
 function _clearCompactSidebar() {
+  if (compactRoot) delete compactRoot.dataset.modusCompact;
+  compactRoot = null;
   for (const observer of menuObservers) observer.disconnect();
   menuObservers.clear();
   for (const menu of document.querySelectorAll('[data-modus-explore-menu]')) {
@@ -689,7 +692,8 @@ function setupCompactSidebar() {
   }
 
   const grid = document.getElementById('cgpt-icon-grid');
-  if (grid?.isConnected && sources.length === compactSources.length &&
+  const root = nav.closest('[data-desktop-sidebar], aside') || nav;
+  if (compactRoot === root && grid?.isConnected && sources.length === compactSources.length &&
       sources.every((source, i) => ['native', 'row', 'name', 'label', 'menu', 'create'].every(k => source[k] === compactSources[i][k]))) return;
   _clearCompactSidebar();
   const first = sources[0]?.row;
@@ -738,6 +742,8 @@ function setupCompactSidebar() {
     }
   }
   first.before(group);
+  compactRoot = root;
+  root.dataset.modusCompact = '1';
   compactSources = sources;
 }
 

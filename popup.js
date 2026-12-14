@@ -9,7 +9,7 @@ const groups = {
   ],
   workspace: [
     ['lagFix', 'Long-chat rendering', 'Defer rendering offscreen turns.'],
-    ['compactSidebar', 'Sidebar shortcuts', 'Put sidebar tools in a compact strip.'],
+    ['compactSidebar', 'Sidebar shortcuts', 'Group tools and tighten chat spacing.'],
     ['bulkActions', 'Chat selection', 'Select chats to export, archive, or delete.'],
     ['dateGroups', 'Group by date', 'Add collapsible groups when ChatGPT reports dates.'],
     ['saveTranscripts', 'Save transcripts', 'Save opened chats locally for export.'],

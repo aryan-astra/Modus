@@ -878,7 +878,7 @@ function downloadBlob(content, filename, mime) {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     }
-    status.textContent = 'Download requested. Missing file?';
+    status.textContent = mime === 'text/html' ? 'Print unavailable. Open the HTML file to print.' : 'Download requested. Missing file?';
   }
   action('Retry', download);
   if (typeof window.showSaveFilePicker === 'function') action('Save as', async () => {
@@ -916,13 +916,41 @@ function downloadBlob(content, filename, mime) {
   try { download(); } catch { status.textContent = 'Download blocked. Try another option.'; }
 }
 
-/**
- * Open a print dialog with HTML content.
- */
-function printHtml(html, w = window.open('', '_blank', 'width=940,height=720')) {
-  if (!w || w.closed) throw new Error('The print window could not open. Allow pop-ups and try again.');
-  w.document.open(); w.document.write(html); w.document.close();
-  setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 900);
+// Keep the complete report separate from the one-page thumbnail. Some
+// embedded browsers silently ignore print(), so check for beforeprint.
+async function printHtml(html, signal) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-10000px;top:0;pointer-events:none';
+  host.setAttribute('aria-hidden', 'true');
+  const frame = document.createElement('iframe');
+  frame.title = 'Print transcript';
+  frame.style.cssText = 'width:210mm;height:297mm;border:none';
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
+  host.attachShadow({ mode:'closed' }).append(frame);
+  document.body.append(host);
+  let started = false;
+  try {
+    const view = frame.contentWindow;
+    const doc = view.document;
+    doc.open();
+    doc.write(html);
+    doc.close();
+    view.addEventListener('beforeprint', () => { started = true; }, { once:true });
+    view.addEventListener('afterprint', () => host.remove(), { once:true });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    signal?.throwIfAborted();
+    view.print();
+    if (!started) await new Promise(resolve => setTimeout(resolve, 500));
+    if (started) {
+      if (host.isConnected) setTimeout(() => host.remove(), 120000);
+      return;
+    }
+  } catch {
+    // Fall through to a self-contained report that can be printed offline.
+  }
+  host.remove();
+  signal?.throwIfAborted();
+  downloadBlob(html, 'Modus-report.html', 'text/html');
 }
 
 // src/export-reader.js
@@ -3025,7 +3053,8 @@ function _showExportModal(ids) {
           return;
         }
       }
-      printHtml(toPdfHtml(readyChats, pdf.options()));
+      await printHtml(toPdfHtml(readyChats, pdf.options()), signal);
+      signal.throwIfAborted();
       if (separate() && index + 1 < selected.length) {
         index++;
         advance = true;

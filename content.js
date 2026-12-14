@@ -2627,6 +2627,20 @@ const compactShortcutSelector = Object.keys(compactItems).flatMap(name => [
   'a[aria-label="' + name + '" i]', 'button[aria-label="' + name + '" i]',
 ]).join(', ');
 
+// Space sometimes renders its action beside the link in a plain wrapper.
+function spaceActionRow(link, nav) {
+  for (let row = link.parentElement; row && row !== nav; row = row.parentElement) {
+    const controls = row.querySelectorAll('a, button, [role="button"], input');
+    if (controls.length > 2) break;
+    if (controls.length === 2) {
+      const action = row.querySelector('button');
+      if (action && /^create in space$/i.test((action.getAttribute('aria-label') || action.title || action.textContent).trim())) return row;
+      break;
+    }
+  }
+  return _sidebarRow(link);
+}
+
 function setupCompactSidebar() {
   const nav = findSidebarRoot(document, region => region.querySelector(compactShortcutSelector));
   if (!nav) { _clearCompactSidebar(); return; }
@@ -2652,14 +2666,14 @@ function setupCompactSidebar() {
     if (name === 'more' && (!glyph || !native.hasAttribute('aria-haspopup'))) continue;
     const menu = name === 'explore' || native.matches('[aria-haspopup="menu"], [aria-haspopup="true"]');
     if (!menu && native.matches('[aria-haspopup]:not([aria-haspopup="false"])')) continue;
-    const row = _sidebarRow(native);
+    const row = name === 'space' && native.matches('a') ? spaceActionRow(native, nav) : _sidebarRow(native);
     if (row !== native && row.querySelectorAll('a, button, [role="button"]').length > 1 &&
         !(name === 'space' && row.querySelectorAll('a').length === 1 && native.matches('a'))) continue;
     if (!native.getClientRects().length && row.dataset.cgptGridHidden !== '1') continue;
     const previous = compactSources.find(source => source.native === native);
     const create = name === 'space' && native !== row && row.querySelector('button');
     if (create && (row.querySelectorAll('button').length > 1 ||
-        !/^create in space$/i.test((create.getAttribute('aria-label') || create.textContent).trim()))) continue;
+        !/^create in space$/i.test((create.getAttribute('aria-label') || create.title || create.textContent).trim()))) continue;
     seen.add(name);
     sources.push({ native, row, name, label, menu, create, tabindex: previous ? previous.tabindex : native.getAttribute('tabindex'),
       ariaHidden: previous ? previous.ariaHidden : native.getAttribute('aria-hidden') });
@@ -2707,7 +2721,7 @@ function setupCompactSidebar() {
       const plus = document.createElement('button');
       plus.type = 'button';
       plus.className = 'cgpt-grid-btn';
-      plus.title = create.getAttribute('aria-label') || create.textContent.trim();
+      plus.title = create.getAttribute('aria-label') || create.title || create.textContent.trim();
       plus.setAttribute('aria-label', plus.title);
       plus.innerHTML = modusIcon('plus');
       plus.onclick = () => { if (create.isConnected) create.click(); };

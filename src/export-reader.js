@@ -17,11 +17,19 @@ function scrollArea(node) {
   return root?.clientHeight && root.scrollHeight > root.clientHeight + 2 ? root : null;
 }
 
-// Prefer the mounted transcript whenever it covers the expected turns.
+// A history response may describe only the newest page. Its counts are
+// lower bounds, never proof that a rotating viewport is the whole chat.
+function transcriptArea(doc) {
+  const first = transcriptTurns(doc)[0];
+  return scrollArea(first?.closest('[data-virtualized-turn]') || first);
+}
+
+function rotating(doc) {
+  return doc.querySelector('[data-virtualized-turn]');
+}
 export function readTranscript(markdown = true) {
   const { model, textTurns, olderPages } = getInspectorSnapshot();
-  const virtual = document.querySelector('main [data-virtualized-turn]');
-  if (olderPages || (!(textTurns?.user || textTurns?.assistant) && virtual && scrollArea(virtual)) || document.querySelector('[data-testid="stop-button"]')) return null;
+  if (olderPages || (rotating(document) && transcriptArea(document)) || document.querySelector('[data-testid="stop-button"]')) return null;
   const chat = extractFromDOM(document, model, { markdown });
   if (!chat?.messages.length || !completeText(chat.messages, textTurns)) return null;
   if (model && !textTurns && !chat.messages.some(m => m.role === 'assistant')) return null;
@@ -51,12 +59,15 @@ function createReader(id, markdown, preview, local = false) {
   let started = false, previous, settledAt, topSince;
   return (doc, facts = {}) => {
     const pending = { pending: true, count: cache.size };
-    if (doc.readyState === 'loading' || doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"]')) return pending;
+    if (doc.readyState === 'loading' || doc.querySelector('[data-testid="stop-button"], main [aria-busy="true"]')) {
+      previous = topSince = null;
+      return pending;
+    }
     const turns = transcriptTurns(doc);
-    if (!turns.length) return pending;
+    if (!turns.length) { previous = topSince = null; return pending; }
     const first = turns[0], last = turns[turns.length - 1];
-    const virtual = first.closest('[data-virtualized-turn]') || doc.querySelector('main [data-virtualized-turn]');
-    const area = virtual && scrollArea(virtual);
+    const virtual = first.closest('[data-virtualized-turn]') || rotating(doc);
+    const area = (virtual || facts.olderPages || started) && scrollArea(virtual || first);
     if (preview && !virtual && !facts.olderPages) {
       const opening = extractFromDOM(doc, facts.model, { limit:16 });
       if (opening?.chatId === id && opening.messages.length) {
@@ -70,7 +81,8 @@ function createReader(id, markdown, preview, local = false) {
       return pending;
     }
     const now = Date.now();
-    const sample = [turns.length, first.getAttribute('data-chatgpt-search-unit-key'), last.textContent.length, area?.scrollTop].join('|');
+    const sample = [area?.scrollTop, area?.scrollHeight, ...Array.from(turns, node =>
+      (node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id')) + ':' + node.textContent.length)].join('|');
     if (previous !== sample) {
       previous = sample;
       settledAt = now;
@@ -81,8 +93,6 @@ function createReader(id, markdown, preview, local = false) {
     const keys = [];
     const chat = extractFromDOM(doc, facts.model, { keys, markdown, cache });
     if (chat?.chatId !== id || !chat.messages.length) return pending;
-    if (area && !started && !facts.olderPages && (facts.textTurns?.user || facts.textTurns?.assistant) &&
-        completeText(chat.messages, facts.textTurns)) return chat;
     if (!area && !started) {
       if (facts.olderPages || !completeText(chat.messages, facts.textTurns)) return pending;
       if ((facts.model || doc !== document) && !facts.textTurns && !chat.messages.some(m => m.role === 'assistant')) return pending;
@@ -106,7 +116,7 @@ function createReader(id, markdown, preview, local = false) {
     }
     pending.count = cache.size;
     if (area.scrollTop > 2) {
-      const offset = virtual.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      const offset = (virtual || first).getBoundingClientRect().top - area.getBoundingClientRect().top;
       area.scrollTop = Math.max(0, area.scrollTop - Math.max(area.clientHeight * .8, -offset + 1));
       topSince = null;
       return pending;
@@ -115,7 +125,7 @@ function createReader(id, markdown, preview, local = false) {
     topSince ??= now;
     if (!completeText(reverse, facts.textTurns)) return pending;
     if (facts.olderPages && facts.textTurns && reverse.length <= facts.textTurns.user + facts.textTurns.assistant) return pending;
-    if (now - topSince < 1100) {
+    if (now - topSince < 1800) {
       if (preview) {
         pending.preview = openingPage(chat, reverse.slice(-16).reverse());
         preview = false;
@@ -129,7 +139,7 @@ function createReader(id, markdown, preview, local = false) {
 // The export dialog makes the underlying chat inert. Walk its mounted
 // windows locally, restoring the viewport even on cancellation or failure.
 async function readOpenChat(id, signal, markdown, progress, onPage) {
-  const area = scrollArea(document.querySelector('main [data-virtualized-turn]'));
+  const area = transcriptArea(document);
   const position = area?.scrollTop;
   const atEnd = area && area.scrollHeight - area.clientHeight - position <= 3;
   const read = createReader(id, markdown, Boolean(onPage), true);

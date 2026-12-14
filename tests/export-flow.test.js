@@ -489,3 +489,38 @@ it('previews the head of an unopened chat while its last reply is still pending'
   assert.match(views[0], /Fresh other[\s\S]*Late reply[\s\S]*Fresh third/);
   assert.doesNotMatch(views[0], /Counting messages/);
 });
+
+it('reads virtualized windows on the active page once and restores the viewport', async t => {
+  const { window, select, downloaded, created } = await exportPage(t);
+  const area = window.document.querySelector('main');
+  area.style.overflowY = 'auto';
+  let top = 800;
+  function paint() {
+    area.innerHTML = [0, 1, 2].map(i => {
+      const n = i + top / 800;
+      return '<section data-virtualized-turn><div data-chatgpt-search-unit-key="' + n + ':user">' +
+        '<span data-message-author-role="user" data-user-message-bubble>Turn ' + n + '</span></div></section>';
+    }).join('');
+  }
+  Object.defineProperties(area, {
+    clientHeight: { value: 1000 }, scrollHeight: { value: 2600 },
+    scrollTop: { get: () => top, set: value => { top = Math.min(value, 1600); paint(); } },
+  });
+  paint();
+  select('current');
+  await until(() => downloaded.length);
+  assert.equal(top, 800);
+  assert.deepEqual(created, []);
+  assert.deepEqual(JSON.parse(await downloaded[0].text()).conversations[0].messages.map(m => m.text),
+    ['Turn 0', 'Turn 1', 'Turn 2', 'Turn 3', 'Turn 4']);
+});
+
+it('keeps a streaming chat in place and explains when to retry', async t => {
+  const { window, select, downloaded, created } = await exportPage(t);
+  window.document.querySelector('main').innerHTML += '<button data-testid="stop-button"></button>';
+  const sheet = select('current');
+  await until(() => sheet.querySelector('.cgpt-export-error'));
+  assert.match(sheet.textContent, /reply to finish/);
+  assert.deepEqual(created, []);
+  assert.deepEqual(downloaded, []);
+});

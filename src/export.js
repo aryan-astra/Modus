@@ -6,7 +6,10 @@ const legacy = '[data-message-author-role="user"], [data-message-author-role="as
 export const messageSelector = modern + ', ' + legacy;
 export function transcriptTurns(doc) {
   const transcript = doc.querySelector('[role="region"][aria-label="Conversation"]') || doc.querySelector('main, [role="main"]');
-  return (transcript || doc).querySelectorAll(messageSelector);
+  const nodes = (transcript || doc).querySelectorAll(messageSelector);
+  // Count each turn once, even when ChatGPT nests legacy role markers.
+  return Array.from(nodes).filter(node => node.matches(modern) ||
+    (!node.closest(modern) && !node.querySelector(modern)));
 }
 
 export function extractFromDOM(doc = document, model = null, { keys, markdown: rich = true, cache, limit = Infinity } = {}) {
@@ -23,7 +26,6 @@ export function extractFromDOM(doc = document, model = null, { keys, markdown: r
   for (const node of turns) {
     if (msgs.length >= limit) break;
     const modernTurn = node.matches(modern);
-    if (!modernTurn && (node.closest(modern) || node.querySelector(modern))) continue;
     const role = node.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1) ||
       node.getAttribute('data-message-author-role') || node.getAttribute('data-message-role');
     const id = node.getAttribute('data-chatgpt-search-unit-key') || node.getAttribute('data-message-id');

@@ -1082,7 +1082,8 @@ function _showExportModal(ids) {
           return;
         }
       }
-      printHtml(toPdfHtml(readyChats, pdf.options()));
+      await printHtml(toPdfHtml(readyChats, pdf.options()), signal);
+      signal.throwIfAborted();
       if (separate() && index + 1 < selected.length) {
         index++;
         advance = true;

@@ -25,6 +25,29 @@ async function until(find) {
   assert.fail('Export did not reach the expected state');
 }
 
+function observePrint(window, record) {
+  const append = window.document.body.append.bind(window.document.body);
+  const attach = window.Element.prototype.attachShadow;
+  const roots = new WeakMap();
+  window.Element.prototype.attachShadow = function(options) {
+    const root = attach.call(this, options);
+    roots.set(this, root);
+    return root;
+  };
+  window.document.body.append = function(node) {
+    append(node);
+    const frame = roots.get(node)?.querySelector('iframe[title="Print transcript"]');
+    if (!frame) return;
+    const view = frame.contentWindow;
+    view.print = () => {
+      if (!record) return;
+      view.dispatchEvent(new view.Event('beforeprint'));
+      record(view.document.documentElement.outerHTML);
+      view.dispatchEvent(new view.Event('afterprint'));
+    };
+  };
+}
+
 async function exportPage(t, { unavailable = false, delayed = false, format = 'json' } = {}) {
   const created = [], closed = [], downloaded = [], writes = [], logReads = [];
   const pages = new Map();
@@ -273,10 +296,7 @@ for (const format of ['md', 'txt', 'ctx', 'json', 'pdf']) {
   it('exports the current chat from the ' + format + ' control without a helper tab', async t => {
     const { select, window, downloaded, created } = await exportPage(t, { format });
     let printed = false, html;
-    window.open = () => ({
-      document: { open() {}, write(value) { html = value; }, close() {} },
-      focus() {}, print() { printed = true; },
-    });
+    observePrint(window, value => { html = value; printed = true; });
     const sheet = select('current');
     await until(() => !sheet.isConnected);
     assert.deepEqual(created, []);
@@ -296,7 +316,7 @@ it('waits for PDF content and reuses it on a fresh click after user activation e
   const { select, window, created } = await exportPage(t, { format: 'pdf' });
   Object.defineProperty(window.navigator, 'userActivation', { value: { isActive: false } });
   const views = [];
-  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  observePrint(window, html => views.push(html));
   const sheet = select('other');
   await until(() => sheet.textContent.includes('PDF ready'));
   assert.equal(views.length, 0);
@@ -384,7 +404,7 @@ it('recovers a silent worker and exports a large transcript without clipping eit
 it('requires a batch choice and reuses the first page across layout and color changes', async t => {
   const { select, window, created } = await exportPage(t, { format:'pdf' });
   const views = [];
-  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  observePrint(window, html => views.push(html));
   const sheet = select('other','current');
   const form = sheet.querySelector('form');
   assert.equal(form.elements.layout.value, 'digest');
@@ -406,7 +426,7 @@ it('requires a batch choice and reuses the first page across layout and color ch
 it('opens a separate print view for each chat only after the corresponding click', async t => {
   const { select, window, created } = await exportPage(t, { format:'pdf' });
   const views = [];
-  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  observePrint(window, html => views.push(html));
   const sheet = select('third','current');
   sheet.querySelector('[value=blueprint]').click();
   sheet.querySelector('[value=separate]').click();
@@ -439,7 +459,7 @@ it('aborts the preview when switching to another format and clears PDF requireme
 it('loads the full sidebar batch before submit while keeping the first preview in place', async t => {
   const { select, window, created, closed } = await exportPage(t, { format:'pdf' });
   const views = [];
-  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  observePrint(window, html => views.push(html));
   const sheet = select('third','other','current');
   await until(() => sheet.textContent.includes('First page / Chat 1'));
   await until(() => created.length === 1);
@@ -472,7 +492,7 @@ it('previews the head of an unopened chat while its last reply is still pending'
   Object.defineProperty(window.HTMLIFrameElement.prototype, 'srcdoc', {
     set(html) { previews.push({ frame:this, html }); },
   });
-  window.open = () => ({ document: { open() {}, write(html) { views.push(html); }, close() {} } });
+  observePrint(window, html => views.push(html));
   const sheet = select('third','other');
   await until(() => previews.length);
   assert.equal(closed.length, 0);
@@ -546,4 +566,16 @@ it('offers retry, direct save and copy from the same prepared file', async t => 
   assert.deepEqual(created, []);
   done.click();
   await until(() => !box.isConnected);
+});
+
+it('offers a printable full report if the host silently ignores print', async t => {
+  const { select, window, created, downloaded } = await exportPage(t, { format:'pdf' });
+  window.open = () => assert.fail('unexpected popup');
+  observePrint(window, null);
+  select('current');
+  await until(() => downloaded.length);
+  assert.deepEqual(created, []);
+  assert.match(downloaded[0].type, /^text\/html/);
+  assert.match(await downloaded[0].text(), /Original page/);
+  assert.match(window.document.querySelector('.cgpt-file-ready').textContent, /Open the HTML/);
 });

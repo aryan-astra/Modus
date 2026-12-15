@@ -16,11 +16,11 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-606670?style=flat-square"></a>
 </p>
 
-<p><a href="https://github.com/aryan-astra/Modus/releases/latest"><strong>Download latest release</strong></a> · <a href="#install">Install</a> · <a href="#updates">Updates</a> · <a href="#features">Features</a> · <a href="https://github.com/aryan-astra/Modus/issues">Report a bug</a></p>
+<p><a href="https://github.com/aryan-astra/Modus/releases/latest"><strong>Download latest release</strong></a> · <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#export-your-chats">Export</a> · <a href="#updates">Updates</a> · <a href="https://github.com/aryan-astra/Modus-Web">Modus Web</a></p>
 
 </div>
 
-Modus is a browser extension for ChatGPT. It adds a response inspector, controls for managing chats, and local export.
+Modus adds tools directly to ChatGPT. Open **Activity** to inspect a reply, select conversations in the sidebar to manage them together, or save a copy to your device.
 
 ## Install
 
@@ -59,8 +59,10 @@ Open **Activity → Export chat** to export the current chat. To export one or m
 | **Markdown** `.md` | Notes that retain headings, lists, and code blocks |
 | **Plain text** `.txt` | Reading in any text editor |
 | **JSON** `.json` | Structured messages with their roles |
-| **PDF** via print | A print-ready copy you can save as a PDF |
+| **PDF** via print | Formatted pages with a first-page preview |
 | **Context package** `.txt` | Carrying one conversation into another AI tool |
+
+For **PDF**, choose **Digest** for compact notes, **Folio** for longer reading, or **Blueprint** for numbered turns. Preview the first page in color or **Black and white**. If you selected several chats, save them together or as separate PDFs.
 
 Exports include the messages ChatGPT loads in each page. Long conversations may have older messages outside the loaded page. If a chat cannot load, Modus offers a saved transcript when one is available and asks before using it. The context package is available for one chat at a time.
 

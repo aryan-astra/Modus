@@ -1,6 +1,11 @@
 <div align="center">
 
-<h1><img src="assets/modus-readme-banner.webp" width="900" alt="Modus"></h1>
+<h1>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/modus-readme-banner.webp">
+    <img src="assets/modus-readme-banner.gif" width="900" alt="Modus">
+  </picture>
+</h1>
 
 <p><strong>See which model replied. Keep your chats organized. Take your work with you.</strong></p>
 

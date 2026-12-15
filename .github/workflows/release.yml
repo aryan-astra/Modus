@@ -24,6 +24,8 @@ jobs:
       - name: Resolve version and bump status
         id: version
         shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           CURRENT_VERSION="$(jq -r '.version // empty' manifest.json)"
@@ -39,8 +41,8 @@ jobs:
           fi
 
           PREVIOUS_VERSION=""
-          if git cat-file -e HEAD^:manifest.json 2>/dev/null; then
-            PREVIOUS_VERSION="$(git show HEAD^:manifest.json | jq -r '.version // empty')"
+          if git cat-file -e "$BEFORE:manifest.json" 2>/dev/null; then
+            PREVIOUS_VERSION="$(git show "$BEFORE:manifest.json" | jq -r '.version // empty')"
           fi
 
           SHOULD_RELEASE="true"

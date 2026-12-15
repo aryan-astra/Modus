@@ -1,0 +1,103 @@
+name: Publish Modus store updates
+
+on:
+  # Manual releases fire this event. GITHUB_TOKEN releases call us directly.
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag: { required: true, type: string }
+    secrets:
+      WEB_EXT_API_KEY: { required: true }
+      WEB_EXT_API_SECRET: { required: true }
+      EDGE_CLIENT_ID: { required: true }
+      EDGE_API_KEY: { required: true }
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest stable release tag
+        required: true
+        type: string
+      target:
+        description: Store to retry or validate without uploading
+        type: choice
+        options: [validate, firefox, edge, both]
+        default: validate
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'aryan-astra/Modus' &&
+      !github.event.release.prerelease && !github.event.release.draft &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    strategy:
+      fail-fast: false
+      matrix:
+        store: ${{ fromJSON(inputs.target == 'edge' && '["edge"]' || inputs.target == 'firefox' && '["firefox"]' || '["firefox","edge"]') }}
+    concurrency:
+      group: store-${{ matrix.store }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify latest stable tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
+          git merge-base --is-ancestor "refs/tags/$TAG" origin/main
+          git checkout --detach "refs/tags/$TAG"
+          # The initial manually submitted version predates the store packager.
+          if [[ "$TAG" == v4.0.0 ]]; then
+            test "$MODE" = validate
+            git restore --source=e8d6ab2e4d3a3f044a03e84b7c40003fbe5ca802 -- tools/build-stores.js
+          fi
+          test "v$(node -p "require('./manifest.json').version")" = "$TAG"
+          test "v$(node -p "require('./package.json').version")" = "$TAG"
+          echo "DIST=modus-$TAG-stores" >> "$GITHUB_ENV"
+      - name: Build and test the tagged source
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          node tools/build-stores.js
+      - name: Prepare Firefox sources and validate
+        if: matrix.store == 'firefox'
+        run: |
+          git archive --format=zip -o source.zip HEAD
+          if [[ "$TAG" == v4.0.0 ]]; then zip -q source.zip tools/build-stores.js; fi
+          npm exec --yes --package=web-ext@10.10.0 -- web-ext lint --source-dir "$DIST/firefox"
+      - name: Prepare Edge package
+        if: matrix.store == 'edge'
+        run: |
+          (cd "$DIST/edge" && zip -qr ../../edge.zip .)
+          unzip -t edge.zip
+      - name: Submit Firefox update with source
+        if: matrix.store == 'firefox' && inputs.target != 'validate'
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        run: |
+          : "${WEB_EXT_API_KEY:?Missing Mozilla issuer}" "${WEB_EXT_API_SECRET:?Missing Mozilla secret}"
+          npm exec --yes --package=web-ext@10.10.0 -- web-ext sign --channel listed --source-dir "$DIST/firefox" --upload-source-code source.zip --approval-timeout 0
+      - name: Submit Edge update
+        if: matrix.store == 'edge' && inputs.target != 'validate'
+        env:
+          EDGE_PRODUCT_ID: df65c71b-eac0-44d2-9e0b-5d48aeaab1d0
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: node tools/publish-edge.js edge.zip

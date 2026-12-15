@@ -14,6 +14,9 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.version.outputs.should_release }}
+      tag: ${{ steps.version.outputs.tag }}
 
     steps:
       - name: Checkout
@@ -114,3 +117,17 @@ jobs:
           files: ${{ steps.archive.outputs.zip_name }}
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+  stores:
+    needs: build-release
+    if: needs.build-release.outputs.published == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/stores.yml
+    with:
+      tag: ${{ needs.build-release.outputs.tag }}
+    secrets:
+      WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+      WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+      EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+      EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}

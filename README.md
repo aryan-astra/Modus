@@ -16,11 +16,13 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-606670?style=flat-square"></a>
 </p>
 
-<p><a href="https://github.com/aryan-astra/Modus/releases/latest"><strong>Download latest release</strong></a> · <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#export-your-chats">Export</a> · <a href="#updates">Updates</a> · <a href="https://github.com/aryan-astra/Modus-Web">Modus Web</a></p>
+<p><a href="https://github.com/aryan-astra/Modus/releases/latest"><strong>Download latest release</strong></a> · <a href="#install">Install</a> · <a href="#features">Features</a> · <a href="#export-your-chats">Export</a> · <a href="#updates">Updates</a> · <a href="https://meetmodus.pages.dev">Take the tour</a></p>
 
 </div>
 
 Modus adds tools directly to ChatGPT. Open **Activity** to inspect a reply, select conversations in the sidebar to manage them together, or save a copy to your device.
+
+[Installation guide](https://meetmodus.pages.dev/docs) · [Privacy policy](https://meetmodus.pages.dev/privacy) · [Website source](https://github.com/aryan-astra/Modus-Web)
 
 ## Install
 

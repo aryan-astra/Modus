@@ -86,4 +86,6 @@ Edit `src/`, then run the build to regenerate `content.js` and `net-sniffer.js`.
 
 The badges refresh automatically. The download count covers assets attached to GitHub Releases and includes repeat downloads.
 
+[Sponsor on GitHub](https://github.com/sponsors/aryan-astra) · [🌸 Buy me a blossom](https://buymeacoffee.com/ryanlovescaffeine)
+
 [Releases](https://github.com/aryan-astra/Modus/releases) · [Issues](https://github.com/aryan-astra/Modus/issues) · [MIT License](LICENSE)
